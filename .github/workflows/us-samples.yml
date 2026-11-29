@@ -1,0 +1,40 @@
+name: us-samples
+
+# Manual capture of US market-data sources from a GitHub runner. No schedule.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Label for this capture (e.g. sat-halfday)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install optional Yahoo clients (probed, not required)
+        run: pip install yfinance curl_cffi
+      - name: Capture
+        env:
+          ALPACA_KEY_ID: ${{ secrets.ALPACA_KEY_ID }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          CAPTURE_TAG: ${{ inputs.tag }}
+        run: python scripts/us_samples.py --out us-samples.json --tag "$CAPTURE_TAG"
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: us-samples-json
+          path: us-samples.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""us-samples: capture tool for the US-markets feature (capture only, no bot code).
+
+Probes each candidate source from wherever it runs (intended: a GitHub runner) and
+writes one JSON report: status, latency, rows, dates, rate-limit headers, errors.
+
+Arms: Alpaca market data (free Basic plan, paper keys), Yahoo (three client styles),
+SEC EDGAR. Endpoints marked UNVERIFIED are guesses; a non-200 there is a finding.
+
+Secrets come from the environment only: ALPACA_KEY_ID, ALPACA_SECRET_KEY,
+SEC_USER_AGENT. Request headers are never recorded, response headers are
+whitelisted, and the finished report is scanned for the secret values before it is
+written; if one is found nothing is written.
+
+Usage: python scripts/us_samples.py --out us-samples.json --tag sat-halfday
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ALPACA_DATA = "https://data.alpaca.markets"
+ALPACA_SYMBOLS = ["SPY", "QQQ", "DIA", "IWM", "AAPL", "MSFT", "NVDA", "JPM", "KO"]
+YAHOO_INDICES = ["^GSPC", "^IXIC", "^DJI", "^VIX"]
+YAHOO_SYMBOLS = ALPACA_SYMBOLS + YAHOO_INDICES
+SPLIT_SYMBOL, SPLIT_START, SPLIT_END = "NVDA", "2024-05-28", "2024-06-14"
+SECRET_ENV_NAMES = ("ALPACA_KEY_ID", "ALPACA_SECRET_KEY", "SEC_USER_AGENT")
+
+YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=1mo&interval=1d"
+BROWSER_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
+SEC_TICKERS = "https://www.sec.gov/files/company_tickers.json"
+SEC_SUBMISSIONS = "https://data.sec.gov/submissions/CIK0000320193.json"  # Apple
+
+
+# ---------------------------------------------------------------- safety helpers
+
+def safe_headers(headers: dict) -> dict:
+    """Keep only rate-limit and harmless metadata headers (whitelist, lower-case keys)."""
+    keep = {}
+    for name, value in headers.items():
+        low = str(name).lower()
+        if low in ("content-type", "date", "server", "retry-after") or low.startswith(
+            ("x-ratelimit", "ratelimit")
+        ):
+            keep[low] = str(value)
+    return keep
+
+
+def leak_check(text: str, secrets: dict) -> list:
+    """Names of secrets whose (non-empty) value appears in text."""
+    return [name for name, value in secrets.items() if value and value in text]
+
+
+def write_report(report: dict, secrets: dict, out_path) -> tuple:
+    """Write the report unless it contains a secret. Returns (written, leaked_names)."""
+    text = json.dumps(report, indent=2, ensure_ascii=False)
+    leaked = leak_check(text, secrets)
+    if leaked:
+        return False, leaked
+    Path(out_path).write_text(text + "\n", encoding="utf-8")
+    return True, []
+
+
+# ---------------------------------------------------------------- http
+
+def fetch(url, headers=None, timeout=25, opener=urllib.request.urlopen):
+    """One GET. Returns (record, body_bytes). Never raises."""
+    req = urllib.request.Request(url, headers=headers or {})
+    rec = {"url": url, "status": None, "latency_ms": None, "bytes": 0,
+           "headers": {}, "error": None}
+    body = b""
+    started = time.monotonic()
+    try:
+        with opener(req, timeout=timeout) as resp:
+            rec["status"] = resp.status
+            rec["headers"] = safe_headers(dict(resp.headers.items()))
+            body = resp.read()
+    except urllib.error.HTTPError as exc:
+        rec["status"] = exc.code
+        rec["error"] = "HTTP %d" % exc.code
+        if exc.headers:
+            rec["headers"] = safe_headers(dict(exc.headers.items()))
+        body = exc.read() or b""
+    except Exception as exc:  # network, TLS, timeout: record, do not crash
+        rec["error"] = "%s: %s" % (type(exc).__name__, str(exc)[:200])
+    rec["latency_ms"] = round((time.monotonic() - started) * 1000)
+    rec["bytes"] = len(body)
+    return rec, body
+
+
+def parse_json(body: bytes):
+    try:
+        return json.loads(body.decode("utf-8"))
+    except Exception:
+        return None
+
+
+def finish(rec: dict, body: bytes, summarize) -> dict:
+    """Attach a summary (status 200 and JSON) or a short body snippet (anything else)."""
+    obj = parse_json(body)
+    if rec.get("status") == 200 and obj is not None:
+        try:
+            rec["summary"] = summarize(obj)
+        except Exception as exc:
+            rec["summary_error"] = "%s: %s" % (type(exc).__name__, str(exc)[:200])
+    elif body:
+        rec["body_snippet"] = body[:300].decode("utf-8", "replace")
+    return rec
+
+
+def run_probe(name, url, headers, summarize, opener=urllib.request.urlopen) -> dict:
+    rec, body = fetch(url, headers, opener=opener)
+    rec["name"] = name
+    return finish(rec, body, summarize)
+
+
+# ---------------------------------------------------------------- summarizers
+
+def summarize_alpaca_bars(obj: dict) -> dict:
+    """Works for /v2/stocks/bars (lists) and /bars/latest (one dict per symbol)."""
+    bars = obj.get("bars") or {}
+    if isinstance(bars, list):
+        bars = {obj.get("symbol", "?"): bars}
+    per, total = {}, 0
+    for sym, rows in bars.items():
+        rows = rows if isinstance(rows, list) else [rows]
+        total += len(rows)
+        last = rows[-1] if rows else {}
+        per[sym] = {
+            "rows": len(rows),
+            "first_t": rows[0].get("t") if rows else None,
+            "last_t": last.get("t"),
+            "last_close": last.get("c"),
+            "last_volume": last.get("v"),
+            "last_dates": [str(r.get("t"))[:10] for r in rows[-6:]],
+        }
+    return {"rows": total, "symbols": len(bars), "per_symbol": per,
+            "has_next_page": bool(obj.get("next_page_token"))}
+
+
+def summarize_alpaca_news(obj: dict) -> dict:
+    items = obj.get("news") or []
+    return {"rows": len(items),
+            "sample": [{"created_at": n.get("created_at"), "source": n.get("source"),
+                        "headline": str(n.get("headline", ""))[:120]} for n in items[:3]]}
+
+
+def summarize_generic(obj) -> dict:
+    """Shape only: top-level keys and list/dict sizes (for UNVERIFIED endpoints)."""
+    if not isinstance(obj, dict):
+        return {"type": type(obj).__name__}
+    shape = {}
+    for key, value in obj.items():
+        shape[key] = len(value) if isinstance(value, (list, dict)) else type(value).__name__
+    return {"shape": shape}
+
+
+def summarize_yahoo_chart(obj: dict) -> dict:
+    chart = (obj or {}).get("chart") or {}
+    err = chart.get("error")
+    result = chart.get("result") or []
+    if err or not result:
+        err = err or {}
+        return {"rows": 0, "error_code": err.get("code"),
+                "error_description": str(err.get("description") or "")[:200]}
+    res = result[0]
+    meta = res.get("meta") or {}
+    stamps = res.get("timestamp") or []
+    ind = res.get("indicators") or {}
+    closes = ((ind.get("quote") or [{}])[0]).get("close") or []
+    adj = ((ind.get("adjclose") or [{}])[0]).get("adjclose") or []
+    offset = meta.get("gmtoffset") or 0
+    dates = [datetime.fromtimestamp(t + offset, tz=timezone.utc).strftime("%Y-%m-%d")
+             for t in stamps]
+    return {"rows": len(stamps),
+            "first_date": dates[0] if dates else None,
+            "last_date": dates[-1] if dates else None,
+            "last_dates": dates[-6:],
+            "last_close": closes[-1] if closes else None,
+            "last_adjclose": adj[-1] if adj else None,
+            "has_adjclose": bool(adj),
+            "currency": meta.get("currency"),
+            "exchange_timezone": meta.get("exchangeTimezoneName"),
+            "regular_market_time": meta.get("regularMarketTime")}
+
+
+def summarize_company_tickers(obj, want: str = "AAPL") -> dict:
+    entries = list(obj.values()) if isinstance(obj, dict) else []
+    hit = next((e for e in entries if isinstance(e, dict) and e.get("ticker") == want), None)
+    return {"rows": len(entries), "sample": hit}
+
+
+def summarize_submissions(obj: dict, limit: int = 5) -> dict:
+    recent = ((obj or {}).get("filings") or {}).get("recent") or {}
+    forms = recent.get("form") or []
+    dates = recent.get("filingDate") or []
+    accs = recent.get("accessionNumber") or []
+    keep = []
+    for i, form in enumerate(forms):
+        if form in ("8-K", "10-Q", "10-K"):
+            keep.append({"form": form,
+                         "filing_date": dates[i] if i < len(dates) else None,
+                         "accession": accs[i] if i < len(accs) else None})
+            if len(keep) == limit:
+                break
+    return {"name": (obj or {}).get("name"), "recent_rows": len(forms),
+            "latest_filings": keep}
+
+
+# ---------------------------------------------------------------- alpaca arm
+
+def bars_url(symbols, start, end=None, adjustment="raw", feed="iex", limit=None) -> str:
+    query = {"symbols": ",".join(symbols), "timeframe": "1Day", "start": start,
+             "adjustment": adjustment, "feed": feed, "sort": "asc"}
+    if end:
+        query["end"] = end
+    if limit:
+        query["limit"] = str(limit)
+    return ALPACA_DATA + "/v2/stocks/bars?" + urllib.parse.urlencode(query)
+
+
+def alpaca_probes(env, now, opener=urllib.request.urlopen, sleep=time.sleep, pause=0.4):
+    key, secret = env.get("ALPACA_KEY_ID", ""), env.get("ALPACA_SECRET_KEY", "")
+    missing = [n for n, v in (("ALPACA_KEY_ID", key), ("ALPACA_SECRET_KEY", secret)) if not v]
+    if missing:
+        return [{"name": "alpaca", "skipped": "missing env: " + ", ".join(missing)}]
+    headers = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret,
+               "Accept": "application/json"}
+    recent_start = (now - timedelta(days=40)).strftime("%Y-%m-%d")
+    sip_end = (now - timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    sym = ALPACA_SYMBOLS
+    latest = lambda feed: ALPACA_DATA + "/v2/stocks/bars/latest?" + urllib.parse.urlencode(
+        {"symbols": ",".join(sym), "feed": feed})
+    plan = [
+        ("alpaca_bars_multi_raw_iex", bars_url(sym, recent_start), summarize_alpaca_bars),
+        ("alpaca_bars_multi_split_iex", bars_url(sym, recent_start, adjustment="split"), summarize_alpaca_bars),
+        ("alpaca_bars_multi_all_iex", bars_url(sym, recent_start, adjustment="all"), summarize_alpaca_bars),
+        ("alpaca_bars_one_symbol_iex", bars_url(["AAPL"], recent_start), summarize_alpaca_bars),
+        ("alpaca_bars_multi_limit5_iex", bars_url(sym, recent_start, limit=5), summarize_alpaca_bars),
+        ("alpaca_bars_multi_sip_default_end", bars_url(sym, recent_start, feed="sip"), summarize_alpaca_bars),
+        ("alpaca_bars_multi_sip_end_minus_20min", bars_url(sym, recent_start, end=sip_end, feed="sip"), summarize_alpaca_bars),
+        ("alpaca_split_nvda_raw_sip", bars_url([SPLIT_SYMBOL], SPLIT_START, SPLIT_END, "raw", "sip"), summarize_alpaca_bars),
+        ("alpaca_split_nvda_split_sip", bars_url([SPLIT_SYMBOL], SPLIT_START, SPLIT_END, "split", "sip"), summarize_alpaca_bars),
+        ("alpaca_split_nvda_all_sip", bars_url([SPLIT_SYMBOL], SPLIT_START, SPLIT_END, "all", "sip"), summarize_alpaca_bars),
+        ("alpaca_split_nvda_raw_iex", bars_url([SPLIT_SYMBOL], SPLIT_START, SPLIT_END, "raw", "iex"), summarize_alpaca_bars),
+        ("alpaca_latest_bars_iex", latest("iex"), summarize_alpaca_bars),
+        ("alpaca_latest_bars_sip", latest("sip"), summarize_alpaca_bars),
+        # UNVERIFIED endpoints: a non-200 is a finding, not a bug.
+        ("alpaca_news_aapl_UNVERIFIED", ALPACA_DATA + "/v1beta1/news?symbols=AAPL&limit=3", summarize_alpaca_news),
+        ("alpaca_corporate_actions_nvda_UNVERIFIED",
+         ALPACA_DATA + "/v1/corporate-actions?" + urllib.parse.urlencode(
+             {"symbols": SPLIT_SYMBOL, "types": "forward_split",
+              "start": "2024-01-01", "end": "2024-12-31"}), summarize_generic),
+    ]
+    out = []
+    for name, url, summarize in plan:
+        out.append(run_probe(name, url, headers, summarize, opener=opener))
+        sleep(pause)
+    return out
+
+
+# ---------------------------------------------------------------- yahoo arm
+
+def _yahoo_url(sym: str) -> str:
+    return YAHOO_CHART.format(sym=urllib.parse.quote(sym, safe=""))
+
+
+def yahoo_plain(sym, opener=urllib.request.urlopen) -> dict:
+    return run_probe("yahoo_plain:" + sym, _yahoo_url(sym),
+                     {"User-Agent": BROWSER_UA, "Accept": "application/json"},
+                     summarize_yahoo_chart, opener=opener)
+
+
+def yahoo_curl_cffi(sym) -> dict:
+    name = "yahoo_curl_cffi:" + sym
+    try:
+        from curl_cffi import requests as cr
+    except ImportError:
+        return {"name": name, "skipped": "curl_cffi not installed"}
+    url = _yahoo_url(sym)
+    rec = {"name": name, "url": url, "status": None, "latency_ms": None,
+           "bytes": 0, "headers": {}, "error": None}
+    started = time.monotonic()
+    body = b""
+    try:
+        resp = cr.get(url, impersonate="chrome", timeout=25)
+        rec["status"] = resp.status_code
+        rec["headers"] = safe_headers(dict(resp.headers))
+        body = resp.content
+    except Exception as exc:
+        rec["error"] = "%s: %s" % (type(exc).__name__, str(exc)[:200])
+    rec["latency_ms"] = round((time.monotonic() - started) * 1000)
+    rec["bytes"] = len(body)
+    return finish(rec, body, summarize_yahoo_chart)
+
+
+def yahoo_yfinance(sym) -> dict:
+    name = "yahoo_yfinance:" + sym
+    try:
+        import yfinance as yf
+    except ImportError:
+        return {"name": name, "skipped": "yfinance not installed"}
+    rec = {"name": name, "status": None, "latency_ms": None, "error": None}
+    started = time.monotonic()
+    try:
+        df = yf.Ticker(sym).history(period="1mo", interval="1d", auto_adjust=False)
+        n = int(len(df))
+        rec["status"] = "ok" if n else "empty"
+        rec["summary"] = {
+            "rows": n,
+            "last_date": str(df.index[-1].date()) if n else None,
+            "last_close": float(df["Close"].iloc[-1]) if n else None,
+            "columns": [str(c) for c in df.columns],
+            "yfinance_version": getattr(yf, "__version__", None)}
+    except Exception as exc:
+        rec["error"] = "%s: %s" % (type(exc).__name__, str(exc)[:200])
+    rec["latency_ms"] = round((time.monotonic() - started) * 1000)
+    return rec
+
+
+def _worked(rec: dict) -> bool:
+    return rec.get("status") in (200, "ok") and (rec.get("summary") or {}).get("rows", 0) > 0
+
+
+def yahoo_probes(sleep=time.sleep, methods=None, tries=3, gap=3.0, sweep_gap=1.0):
+    methods = methods or [("plain", yahoo_plain), ("yfinance", yahoo_yfinance),
+                          ("curl_cffi", yahoo_curl_cffi)]
+    out, winner = [], None
+    for label, func in methods:
+        for attempt in range(1, tries + 1):
+            rec = func("AAPL")
+            rec["try"] = attempt
+            out.append(rec)
+            if winner is None and _worked(rec):
+                winner = (label, func)
+            sleep(gap)
+    if winner is None:
+        out.append({"name": "yahoo_sweep", "skipped": "no client succeeded on AAPL"})
+        return out
+    label, func = winner
+    for sym in YAHOO_SYMBOLS:
+        rec = func(sym)
+        rec["sweep_client"] = label
+        out.append(rec)
+        sleep(sweep_gap)
+    return out
+
+
+# ---------------------------------------------------------------- edgar arm
+
+def edgar_probes(env, opener=urllib.request.urlopen, sleep=time.sleep, pause=0.2):
+    ua = env.get("SEC_USER_AGENT", "")
+    if not ua:
+        return [{"name": "edgar", "skipped": "missing env: SEC_USER_AGENT"}]
+    headers = {"User-Agent": ua, "Accept": "application/json"}
+    out = []
+    for name, url, summarize in (
+        ("edgar_company_tickers", SEC_TICKERS, summarize_company_tickers),
+        ("edgar_submissions_aapl", SEC_SUBMISSIONS, summarize_submissions),
+    ):
+        out.append(run_probe(name, url, headers, summarize, opener=opener))
+        sleep(pause)
+    return out
+
+
+# ---------------------------------------------------------------- driver
+
+def collect(env, now, tag="", opener=urllib.request.urlopen, sleep=time.sleep) -> dict:
+    probes = []
+    probes += alpaca_probes(env, now, opener=opener, sleep=sleep)
+    probes += yahoo_probes(sleep=sleep)
+    probes += edgar_probes(env, opener=opener, sleep=sleep)
+    return {"tool": "us-samples", "version": 1, "tag": tag,
+            "captured_at_utc": now.isoformat(timespec="seconds"),
+            "python": sys.version.split()[0],
+            "runner_os": env.get("RUNNER_OS"), "github_run_id": env.get("GITHUB_RUN_ID"),
+            "probes": probes}
+
+
+def summary_lines(report: dict) -> list:
+    lines = []
+    for p in report["probes"]:
+        if p.get("skipped"):
+            lines.append("%-46s SKIPPED  %s" % (p["name"], p["skipped"]))
+            continue
+        s = p.get("summary") or {}
+        last = s.get("last_date") or ""
+        lines.append("%-46s %-7s %6sms rows=%-4s %s %s" % (
+            p["name"], p.get("status"), p.get("latency_ms"), s.get("rows", "-"), last,
+            p.get("error") or ""))
+    return lines
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="US-markets source capture")
+    ap.add_argument("--out", default="us-samples.json")
+    ap.add_argument("--tag", default="")
+    args = ap.parse_args(argv)
+    env = dict(os.environ)
+    report = collect(env, datetime.now(timezone.utc), tag=args.tag)
+    secrets = {n: env.get(n, "") for n in SECRET_ENV_NAMES}
+    written, leaked = write_report(report, secrets, args.out)
+    if not written:
+        print("REFUSED: report contained secret(s) %s; nothing written." % ", ".join(leaked))
+        return 2
+    print("\n".join(summary_lines(report)))
+    print("wrote", args.out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
