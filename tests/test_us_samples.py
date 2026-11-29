@@ -158,3 +158,86 @@ def test_alpaca_skipped_without_env_names_the_missing_vars():
 
 def test_edgar_skipped_without_user_agent():
     assert us.edgar_probes({}) == [{"name": "edgar", "skipped": "missing env: SEC_USER_AGENT"}]
+
+
+# --- step 25: the leak the first capture exposed, plus richer summaries --------------
+
+MULTILINE_SECRET = "Jane Roe\njane.roe@example.org"
+
+
+def test_leak_check_catches_multiline_secret_echoed_in_bytes_repr():
+    # Real failure: a two-line header value was echoed inside an error message.
+    text = json.dumps({"error": "ValueError: Invalid header value %r" % MULTILINE_SECRET.encode()})
+    assert MULTILINE_SECRET not in text  # the old exact-match check would have passed this
+    assert us.leak_check(text, {"SEC_USER_AGENT": MULTILINE_SECRET}) == ["SEC_USER_AGENT"]
+
+
+def test_leak_check_flags_one_line_of_a_multiline_secret():
+    assert us.leak_check("saw Jane Roe here", {"SEC_USER_AGENT": MULTILINE_SECRET}) == ["SEC_USER_AGENT"]
+
+
+def test_leak_check_collapsed_form_alone():
+    # lines too short for the per-line rule, so only the whitespace-collapsed form can match
+    assert us.leak_check("contact Jo Ro today", {"SEC_USER_AGENT": "Jo\nRo"}) == ["SEC_USER_AGENT"]
+
+
+def test_leak_check_double_escaped_form_alone():
+    text = json.dumps({"e": repr("Jo\nRo")})  # the file holds backslash, backslash, n
+    assert "Jo\\nRo" not in text  # premise: no singly-escaped copy (one backslash, n)
+    assert us.leak_check(text, {"SEC_USER_AGENT": "Jo\nRo"}) == ["SEC_USER_AGENT"]
+
+
+def test_leak_check_ignores_whitespace_only_secret():
+    assert us.leak_check("a   b\n\n c", {"K": "   "}) == []
+
+
+def test_normalize_user_agent_collapses_newlines():
+    assert us.normalize_user_agent("Jane Roe\njane.roe@example.org ") == "Jane Roe jane.roe@example.org"
+
+
+def test_edgar_sends_a_single_line_user_agent():
+    seen = []
+
+    def opener(req, timeout):
+        seen.append(req.get_header("User-agent"))
+        return FakeResp(200, {}, b"{}")
+
+    us.edgar_probes({"SEC_USER_AGENT": MULTILINE_SECRET}, opener=opener, sleep=lambda s: None)
+    assert seen == ["Jane Roe jane.roe@example.org"] * 2
+
+
+def test_bars_summary_keeps_closes_only_for_short_series():
+    def rows(n):
+        return [{"t": "2026-01-%02dT05:00:00Z" % i, "c": float(i)} for i in range(1, n + 1)]
+    short = us.summarize_alpaca_bars({"bars": {"AAA": rows(16)}})["per_symbol"]["AAA"]
+    long_ = us.summarize_alpaca_bars({"bars": {"AAA": rows(17)}})["per_symbol"]["AAA"]
+    assert short["closes"] == [float(i) for i in range(1, 17)] and short["first_close"] == 1.0
+    assert "closes" not in long_ and long_["first_close"] == 1.0
+
+
+def test_news_summary_reports_keys_and_time_span():
+    obj = {"news": [
+        {"created_at": "2026-11-28T14:00:00Z", "source": "s", "headline": "h1"},
+        {"created_at": "2026-11-20T01:00:00Z", "source": "s", "headline": "h2"},
+        {"created_at": "2026-11-25T09:00:00Z", "source": "s", "headline": "h3"}]}
+    s = us.summarize_alpaca_news(obj)
+    assert s["rows"] == 3 and s["keys"] == ["created_at", "headline", "source"]
+    assert s["oldest"] == "2026-11-20T01:00:00Z" and s["newest"] == "2026-11-28T14:00:00Z"
+
+
+def test_generic_summary_includes_truncated_preview():
+    s = us.summarize_generic({"a": list(range(2000))})
+    assert s["shape"] == {"a": 2000}
+    assert len(s["preview"]) == 1500 and s["preview"].startswith('{"a": [0, 1, 2')
+
+
+def test_assets_summary_counts_exchanges_and_samples():
+    obj = [{"symbol": "AAPL", "name": "Apple Inc. Common Stock", "exchange": "NASDAQ", "tradable": True, "status": "active", "class": "us_equity"},
+           {"symbol": "SPY", "name": "SPDR S&P 500 ETF Trust", "exchange": "ARCA", "tradable": True, "status": "active", "class": "us_equity"},
+           {"symbol": "ZZZ", "name": "Z Corp", "exchange": "NYSE", "tradable": False, "status": "active", "class": "us_equity"},
+           {"symbol": "NVDA", "name": "NVIDIA Corporation Common Stock", "exchange": "NASDAQ", "tradable": True, "status": "active", "class": "us_equity"}]
+    s = us.summarize_assets(obj)
+    assert s["rows"] == 4 and s["tradable"] == 3
+    assert s["by_exchange"] == {"NASDAQ": 2, "ARCA": 1, "NYSE": 1}
+    assert sorted(s["samples"]) == ["AAPL", "NVDA", "SPY"]
+    assert s["samples"]["AAPL"]["name"] == "Apple Inc. Common Stock"

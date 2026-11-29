@@ -56,9 +56,31 @@ def safe_headers(headers: dict) -> dict:
     return keep
 
 
+def _secret_forms(value: str) -> set:
+    """Ways a secret can show up in a report: as-is, JSON-escaped, repr-escaped,
+    whitespace-collapsed, and (multi-line secrets) each substantial line alone."""
+    bases = {value, " ".join(value.split())}
+    bases.update(ln.strip() for ln in value.splitlines() if len(ln.strip()) >= 6)
+    forms = set()
+    for base in bases:
+        if not base:
+            continue
+        forms.add(base)
+        forms.add(json.dumps(base, ensure_ascii=False)[1:-1])
+        forms.add(repr(base)[1:-1])
+        forms.add(json.dumps(repr(base)[1:-1], ensure_ascii=False)[1:-1])
+    return forms
+
+
 def leak_check(text: str, secrets: dict) -> list:
-    """Names of secrets whose (non-empty) value appears in text."""
-    return [name for name, value in secrets.items() if value and value in text]
+    """Names of secrets (non-blank values) that appear in text in any common form."""
+    return [name for name, value in secrets.items()
+            if value and value.strip() and any(f in text for f in _secret_forms(value))]
+
+
+def normalize_user_agent(ua: str) -> str:
+    """A header value must be one line: collapse any whitespace, newlines included."""
+    return " ".join(ua.split())
 
 
 def write_report(report: dict, secrets: dict, out_path) -> tuple:
@@ -140,17 +162,24 @@ def summarize_alpaca_bars(obj: dict) -> dict:
             "rows": len(rows),
             "first_t": rows[0].get("t") if rows else None,
             "last_t": last.get("t"),
+            "first_close": rows[0].get("c") if rows else None,
             "last_close": last.get("c"),
             "last_volume": last.get("v"),
             "last_dates": [str(r.get("t"))[:10] for r in rows[-6:]],
         }
+        if len(rows) <= 16:  # short windows (split test): keep every close
+            per[sym]["closes"] = [r.get("c") for r in rows]
     return {"rows": total, "symbols": len(bars), "per_symbol": per,
             "has_next_page": bool(obj.get("next_page_token"))}
 
 
 def summarize_alpaca_news(obj: dict) -> dict:
     items = obj.get("news") or []
+    stamps = [n.get("created_at") for n in items if n.get("created_at")]
     return {"rows": len(items),
+            "keys": sorted(items[0].keys()) if items else [],
+            "oldest": min(stamps) if stamps else None,
+            "newest": max(stamps) if stamps else None,
             "sample": [{"created_at": n.get("created_at"), "source": n.get("source"),
                         "headline": str(n.get("headline", ""))[:120]} for n in items[:3]]}
 
@@ -162,7 +191,19 @@ def summarize_generic(obj) -> dict:
     shape = {}
     for key, value in obj.items():
         shape[key] = len(value) if isinstance(value, (list, dict)) else type(value).__name__
-    return {"shape": shape}
+    return {"shape": shape, "preview": json.dumps(obj, ensure_ascii=False)[:1500]}
+
+
+def summarize_assets(obj, want=("AAPL", "SPY", "NVDA")) -> dict:
+    items = obj if isinstance(obj, list) else []
+    by_exchange = {}
+    for a in items:
+        by_exchange[a.get("exchange")] = by_exchange.get(a.get("exchange"), 0) + 1
+    samples = {a.get("symbol"): {k: a.get(k) for k in ("name", "exchange", "tradable", "status", "class")}
+               for a in items if a.get("symbol") in want}
+    return {"rows": len(items), "tradable": sum(1 for a in items if a.get("tradable")),
+            "by_exchange": by_exchange, "samples": samples,
+            "keys": sorted(items[0].keys()) if items else []}
 
 
 def summarize_yahoo_chart(obj: dict) -> dict:
@@ -257,10 +298,15 @@ def alpaca_probes(env, now, opener=urllib.request.urlopen, sleep=time.sleep, pau
         ("alpaca_latest_bars_sip", latest("sip"), summarize_alpaca_bars),
         # UNVERIFIED endpoints: a non-200 is a finding, not a bug.
         ("alpaca_news_aapl_UNVERIFIED", ALPACA_DATA + "/v1beta1/news?symbols=AAPL&limit=3", summarize_alpaca_news),
+        ("alpaca_news_aapl_limit50_UNVERIFIED", ALPACA_DATA + "/v1beta1/news?symbols=AAPL&limit=50", summarize_alpaca_news),
         ("alpaca_corporate_actions_nvda_UNVERIFIED",
          ALPACA_DATA + "/v1/corporate-actions?" + urllib.parse.urlencode(
              {"symbols": SPLIT_SYMBOL, "types": "forward_split",
               "start": "2024-01-01", "end": "2024-12-31"}), summarize_generic),
+        # UNVERIFIED: trading-API host with the same paper keys; the US name/ticker list.
+        ("alpaca_assets_paper_UNVERIFIED",
+         "https://paper-api.alpaca.markets/v2/assets?status=active&asset_class=us_equity",
+         summarize_assets),
     ]
     out = []
     for name, url, summarize in plan:
@@ -359,7 +405,7 @@ def yahoo_probes(sleep=time.sleep, methods=None, tries=3, gap=3.0, sweep_gap=1.0
 # ---------------------------------------------------------------- edgar arm
 
 def edgar_probes(env, opener=urllib.request.urlopen, sleep=time.sleep, pause=0.2):
-    ua = env.get("SEC_USER_AGENT", "")
+    ua = normalize_user_agent(env.get("SEC_USER_AGENT", ""))
     if not ua:
         return [{"name": "edgar", "skipped": "missing env: SEC_USER_AGENT"}]
     headers = {"User-Agent": ua, "Accept": "application/json"}
