@@ -1,0 +1,41 @@
+name: ingest-us
+
+on:
+  schedule:                       # never at minute 0: GitHub delays or drops scheduled runs at the start of an hour
+    - cron: "17 23 * * 1-5"       # 04:47 IST Tue-Sat: after the US close in winter (21:00 UTC) and in summer time (20:00 UTC)
+    - cron: "41 3 * * 2-6"        # 09:11 IST Tue-Sat: second chance
+    - cron: "23 9 * * 2-6"        # 14:53 IST Tue-Sat: third chance
+  workflow_dispatch:
+    inputs:
+      check:
+        description: "Type yes for a read-only report on what is stored (instead of ingesting)"
+        required: false
+        default: "no"
+
+concurrency:
+  group: ingest-us
+  cancel-in-progress: false
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-ingest.txt
+      - name: Store the US end-of-day prices (every run re-reads the whole window, so it is safe to repeat)
+        env:
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          ALPACA_KEY_ID: ${{ secrets.ALPACA_KEY_ID }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          IN_CHECK: ${{ github.event.inputs.check }}
+          REDIS_MAX_MEMORY_MB: "30"
+        run: |
+          if [ "$IN_CHECK" = "yes" ]; then
+            python -m briany.us_ingest --check
+          else
+            python -m briany.us_ingest
+          fi

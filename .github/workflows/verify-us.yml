@@ -1,0 +1,33 @@
+name: verify-us
+
+on:
+  schedule:
+    - cron: "37 10 * * 2-6"       # 16:07 IST Tue-Sat, after the last ingest chance of the day; never on the hour
+  workflow_dispatch:
+
+concurrency:
+  group: ingest-us
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-ingest.txt
+      - name: One more attempt to store the latest US day (a failure here is judged by the next step)
+        env:
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          ALPACA_KEY_ID: ${{ secrets.ALPACA_KEY_ID }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          REDIS_MAX_MEMORY_MB: "30"
+        run: python -m briany.us_ingest || true
+      - name: Verify the stored US prices (red run = stale, short or inconsistent)
+        env:
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          REDIS_MAX_MEMORY_MB: "30"
+        run: python -m briany.us_ingest --verify

@@ -6,6 +6,10 @@ Redis layout: one compressed string per day, pxz:<date> (zlib + base64 of lines
 score = yyyymmdd) listing fully stored days. The day is added to pxz:days last, so a
 half-written day is never visible. (An earlier layout used one hash per day, px:<date>,
 which used far too much memory; purge_legacy() removes it.)
+
+US markets (separate keys, NSE untouched): usz:s:<SYMBOL> holds one symbol's whole window (zlib + base64 of compact JSON rows
+[date, open, high, low, close, volume]) and usz:meta:<source> (alpaca or yahoo) says when it was refreshed and what it holds.
+A source is replaced in one MULTI/EXEC with its meta last, so a reader never sees new series beside an old meta.
 """
 from __future__ import annotations
 
@@ -26,6 +30,8 @@ ACTIONS_META_KEY = "pxz:actions:meta"
 DAY_PREFIX = "pxz:"
 FLOW_DAYS_KEY = "flz:days"        # fully stored FII/DII and deal records, member = date, score = yyyymmdd
 FLOW_PREFIX = "flz:"
+US_SERIES_PREFIX = "usz:s:"       # one symbol's whole window of daily bars
+US_META_PREFIX = "usz:meta:"      # per source: refresh time, newest day, span of each series, split list
 LEGACY_PATTERN = "px:*"
 
 
@@ -108,6 +114,8 @@ class MemoryStore:
         self.instruments = (None, [])
         self.names = (None, {})
         self.flows: dict[str, str] = {}              # day -> packed record, same packing as Redis
+        self.us_series: dict[str, str] = {}          # symbol -> packed bars, same packing as Redis
+        self.us_meta: dict[str, str] = {}            # source -> JSON, same as Redis
 
     def set_instruments(self, day, instruments):
         # same packing as Redis, so both stores behave identically
@@ -202,6 +210,23 @@ class MemoryStore:
             del self.flows[d]
         return old
 
+    # --- US markets: a source's series and meta are replaced together ---
+    def put_us_source(self, source, series, meta):
+        for sym, rows in series.items():
+            self.us_series[sym] = pack_us(rows)
+        self.us_meta[source] = json.dumps(meta, separators=(",", ":"))
+
+    def get_us_series(self, symbol):
+        blob = self.us_series.get(symbol)
+        return unpack_us(blob) if blob else []
+
+    def get_us_meta(self, source):
+        blob = self.us_meta.get(source)
+        return json.loads(blob) if blob else None
+
+    def us_series_bytes(self, symbol):
+        return len(self.us_series.get(symbol, ""))
+
 
 def pack_flow(record: dict) -> str:
     """One day's FII/DII and deals as zlib + base64 of compact JSON (a real 20 Nov 2026 day: about 14 KB raw JSON)."""
@@ -210,6 +235,16 @@ def pack_flow(record: dict) -> str:
 
 
 def unpack_flow(blob: str) -> dict:
+    return json.loads(zlib.decompress(base64.b64decode(blob)).decode("utf-8"))
+
+
+def pack_us(rows: list) -> str:
+    """One US symbol's bars [[date, o, h, l, c, v], ...] as zlib + base64 of compact JSON (floats round-trip exactly)."""
+    raw = json.dumps(rows, separators=(",", ":"), ensure_ascii=False)
+    return base64.b64encode(zlib.compress(raw.encode("utf-8"), 9)).decode("ascii")
+
+
+def unpack_us(blob: str) -> list:
     return json.loads(zlib.decompress(base64.b64decode(blob)).decode("utf-8"))
 
 
@@ -395,4 +430,23 @@ class RedisStore:
         pipe.delete(*[f"{FLOW_PREFIX}{d}" for d in old])
         pipe.execute()
         return list(old)
+
+    # --- US markets: a source's series and meta are replaced together ---
+    def put_us_source(self, source, series, meta):
+        pipe = self.r.pipeline(transaction=True)          # MULTI/EXEC: all of it or none of it
+        for sym, rows in series.items():
+            pipe.set(f"{US_SERIES_PREFIX}{sym}", pack_us(rows))
+        pipe.set(f"{US_META_PREFIX}{source}", json.dumps(meta, separators=(",", ":")))    # last
+        pipe.execute()
+
+    def get_us_series(self, symbol):
+        blob = self.r.get(f"{US_SERIES_PREFIX}{symbol}")
+        return unpack_us(blob) if blob else []
+
+    def get_us_meta(self, source):
+        blob = self.r.get(f"{US_META_PREFIX}{source}")
+        return json.loads(blob) if blob else None
+
+    def us_series_bytes(self, symbol):
+        return len(self.r.get(f"{US_SERIES_PREFIX}{symbol}") or "")
 
