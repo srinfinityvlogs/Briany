@@ -231,6 +231,14 @@ def test_generic_summary_includes_truncated_preview():
     assert len(s["preview"]) == 1500 and s["preview"].startswith('{"a": [0, 1, 2')
 
 
+def test_assets_summary_samples_all_nine_watchlist_symbols():
+    obj = [{"symbol": s, "name": "n-" + s, "exchange": "X", "tradable": True, "status": "active", "class": "us_equity"}
+           for s in ("SPY", "QQQ", "DIA", "IWM", "AAPL", "MSFT", "NVDA", "JPM", "KO", "ZZZ")]
+    s = us.summarize_assets(obj)
+    assert sorted(s["samples"]) == sorted(["SPY", "QQQ", "DIA", "IWM", "AAPL", "MSFT", "NVDA", "JPM", "KO"])
+    assert s["samples"]["KO"]["name"] == "n-KO" and s["rows"] == 10
+
+
 def test_assets_summary_counts_exchanges_and_samples():
     obj = [{"symbol": "AAPL", "name": "Apple Inc. Common Stock", "exchange": "NASDAQ", "tradable": True, "status": "active", "class": "us_equity"},
            {"symbol": "SPY", "name": "SPDR S&P 500 ETF Trust", "exchange": "ARCA", "tradable": True, "status": "active", "class": "us_equity"},

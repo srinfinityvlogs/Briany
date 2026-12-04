@@ -194,7 +194,7 @@ def summarize_generic(obj) -> dict:
     return {"shape": shape, "preview": json.dumps(obj, ensure_ascii=False)[:1500]}
 
 
-def summarize_assets(obj, want=("AAPL", "SPY", "NVDA")) -> dict:
+def summarize_assets(obj, want=("SPY", "QQQ", "DIA", "IWM", "AAPL", "MSFT", "NVDA", "JPM", "KO")) -> dict:
     items = obj if isinstance(obj, list) else []
     by_exchange = {}
     for a in items:

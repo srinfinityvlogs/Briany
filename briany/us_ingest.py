@@ -151,9 +151,31 @@ def us_report(store):
             total += size
             lines.append(f"  {sym}: {info['rows']} bars {info['first']} .. {info['last']} ({size / 1000:.1f} KB)")
         lines.append(f"  stored size: {total / 1000:.1f} KB (compressed)")
+        closes = [f"{sym} {store.get_us_series(sym)[-1][4]:,.2f}" for sym in sorted(meta["symbols"])]
+        lines.append(f"  latest closes ({meta['latest_day']}): " + ", ".join(closes))
         for sym, items in sorted((meta.get("splits") or {}).items()):
             lines.append(f"  splits {sym}: " + ", ".join(f"{d} {n:g}-for-{o:g}" for d, n, o in items))
+        if source == "yahoo":
+            lines += _index_day_lines(store, meta)
     return lines
+
+
+def _index_day_lines(store, meta):
+    """Do the indices have the same trading days as SPY? (^VIX had 277 rows against 274 on the first real run.) Compared only
+    inside each index's own span, so a window that starts a day earlier or later is not a difference."""
+    spy = {r[0] for r in store.get_us_series(D.ANCHOR)}
+    out = []
+    for sym, info in sorted(meta["symbols"].items()):
+        mine = {r[0] for r in store.get_us_series(sym)}
+        inside = {d for d in spy if info["first"] <= d <= info["last"]}
+        extra, missing = sorted(mine - spy), sorted(inside - mine)
+        if extra:
+            out.append(f"  {sym}: {len(extra)} day(s) with no {D.ANCHOR} bar: " + ", ".join(extra[:10]))
+        if missing:
+            out.append(f"  {sym}: {len(missing)} {D.ANCHOR} day(s) with no index row: " + ", ".join(missing[:10]))
+        if not extra and not missing:
+            out.append(f"  {sym}: same trading days as {D.ANCHOR}")
+    return out
 
 
 def main(argv=None):

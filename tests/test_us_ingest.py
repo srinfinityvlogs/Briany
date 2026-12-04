@@ -356,6 +356,31 @@ def test_the_report_lists_sources_spans_sizes_and_splits(store):
     assert "  splits AAPL: 2026-02-02 4-for-1" in lines
     assert any(l.startswith("yahoo: refreshed") for l in lines) and any(l.startswith("  ^GSPC: 260 bars") for l in lines)
     assert sum(1 for l in lines if l.startswith("  stored size:")) == 2
+    assert ("  latest closes (2026-11-27): AAPL 359.00, DIA 359.00, IWM 359.00, JPM 359.00, KO 359.00, MSFT 359.00, "
+            "NVDA 359.00, QQQ 359.00, SPY 359.00") in lines
+    assert "  latest closes (2026-11-27): ^DJI 359.00, ^GSPC 359.00, ^IXIC 359.00, ^VIX 359.00" in lines
+    assert [l for l in lines if "trading days as" in l] == [f"  {s}: same trading days as SPY" for s in sorted(D.YAHOO_INDICES)]
+
+
+def test_the_report_names_index_days_that_spy_lacks_and_the_reverse(store):
+    run_all(store)
+    meta_alpaca, meta_yahoo = store.get_us_meta("alpaca"), store.get_us_meta("yahoo")
+    spy = [r for r in store.get_us_series("SPY") if r[0] != "2026-03-09"]               # SPY has no bar that Monday
+    gspc = [r for r in store.get_us_series("^GSPC") if r[0] != "2026-03-10"]            # ^GSPC has no row the next day
+    store.put_us_source("alpaca", {"SPY": spy}, meta_alpaca)
+    store.put_us_source("yahoo", {"^GSPC": gspc}, meta_yahoo)
+    lines = us_report(store)
+    assert "  ^GSPC: 1 day(s) with no SPY bar: 2026-03-09" in lines
+    assert "  ^GSPC: 1 SPY day(s) with no index row: 2026-03-10" in lines
+    assert "  ^VIX: 1 day(s) with no SPY bar: 2026-03-09" in lines                      # the other indices still have the 9th
+    assert not any("same trading days" in l for l in lines)
+
+
+def test_an_index_window_that_starts_later_is_not_reported_as_missing_days(store):
+    run_all(store, yahoo=FakeYahoo({s: yahoo_payload(first_day="2026-01-05") for s in D.YAHOO_INDICES}))
+    lines = us_report(store)
+    assert [l for l in lines if "trading days as" in l] == [f"  {s}: same trading days as SPY" for s in sorted(D.YAHOO_INDICES)]
+    assert store.get_us_series("^GSPC")[0][0] == "2026-01-05"
 
 
 # ================================================================ the command line
