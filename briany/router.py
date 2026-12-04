@@ -113,6 +113,7 @@ class Route:
 class Context:
     last_symbol: str = ""
     last_name: str = ""
+    pending: str = ""         # JSON of the question a clarification is waiting on (set by Bot, answered by 'yes' or a symbol)
 
 
 class RouteError(ValueError):

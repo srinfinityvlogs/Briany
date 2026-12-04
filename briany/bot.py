@@ -6,7 +6,9 @@ clarifications and every unsupported question are answered by code. English only
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+import re
+from dataclasses import dataclass, replace
 from datetime import datetime
 from html import escape as _escape
 
@@ -50,6 +52,15 @@ STOCK_PRICE = ("I don't have a latest price or close for a single stock. I can s
                "('why is TCS up today?'), its return over a period ('TCS 1 month return') and its latest filings "
                "('TCS results date'). For an NSE index I can give its close ('Nifty 50 close today').")
 ERROR_TEXT = "Something went wrong while preparing that answer. Please try again in a moment."
+NOT_THAT = "No problem. Send the company's full name or its NSE symbol."
+
+# A clarification ("Did you mean X? Reply yes, or send the NSE symbol.") keeps its question in the Context, so a bare
+# 'yes', or a symbol, answers it. Only tools about one named company can wait; a comparison cannot.
+PENDING_TOOLS = ("why_moved", "period_return", "events", "index_close", "large_deals")
+YES = re.compile(r"(y|yes|yeah|yep|yup|ok|okay|correct|right|sure)[.! ]*", re.I)
+NO = re.compile(r"(n|no|nope|nah)[.! ]*", re.I)
+SYMBOL_AT_END = re.compile(r"\(([^()]+)\)\s*$")
+MAX_REPLY_SYMBOL = 20
 
 
 SUMMARY_MAX_TOKENS = 2000        # output budget for the opening summary; reasoning models spend part of it thinking
@@ -122,12 +133,67 @@ class Bot:
         shown = []
         return fallback_text(packet, notes, shown), "fallback", problems, tuple(attempts), shown
 
+    @staticmethod
+    def _pending_of(context: Context):
+        """The waiting question as a dict, or None (nothing waiting, or the stored text is not what this code wrote)."""
+        try:
+            p = json.loads(context.pending) if context.pending else None
+            ok = (isinstance(p, dict) and p.get("tool") in PENDING_TOOLS and isinstance(p.get("args"), dict)
+                  and isinstance(p.get("q"), str) and isinstance(p.get("choices"), list) and p["choices"]
+                  and all(isinstance(c, list) and len(c) == 2 and all(isinstance(x, str) for x in c) for c in p["choices"]))
+            return p if ok else None
+        except ValueError:
+            return None
+
+    def _pending_reply(self, text: str, pending: dict, context: Context):
+        """A message sent while a clarification waits. Returns an Answer to send, or (route, the original question) when the
+        message confirms a company, or None when it is something else (then it is routed as a new question)."""
+        t = " ".join(str(text or "").split())
+        choices = pending["choices"]
+        if NO.fullmatch(t):
+            return Answer(NOT_THAT, "fixed", None, None, "fixed", (), replace(context, pending=""))
+        symbol = ""
+        if YES.fullmatch(t):
+            if len(choices) != 1:                       # 'yes' to a list of options does not say which
+                opts = "; ".join(f"{name} ({sym})" for sym, name in choices)
+                return Answer(f"Which one do you mean: {opts}? Reply with the symbol.", "fixed", None, None, "fixed", (), context)
+            symbol = choices[0][0]
+        elif t and " " not in t and len(t) <= MAX_REPLY_SYMBOL:
+            res = self.resolver.resolve(t)             # a single word that names one company is that company
+            if res.status in ("exact", "confident"):
+                symbol = res.best.symbol
+        if not symbol:
+            return None
+        return Route(pending["tool"], {**pending["args"], "query": symbol}, "confirm"), pending["q"]
+
+    @staticmethod
+    def _with_pending(context: Context, route: Route, question: str, packet: Packet) -> Context:
+        """The context after a clarification: the same company as before, plus the question and the options it offered."""
+        choices = []
+        for c in packet.choices:
+            m = SYMBOL_AT_END.search(c)
+            if m:
+                choices.append([m.group(1), c[:m.start()].strip()])
+        if route.tool not in PENDING_TOOLS or not route.args.get("query") or not choices:
+            return replace(context, pending="")
+        return replace(context, pending=json.dumps({"tool": route.tool, "args": route.args, "q": question, "choices": choices},
+                                                   separators=(",", ":"), ensure_ascii=False))
+
     def ask(self, question: str, context: Context | None = None) -> Answer:
         context = context or Context()
         today = self._now().astimezone(IST).date().isoformat()
         try:
-            routed = route_question(question, self.chain, self.resolver, today, context)
-            route = routed.route
+            pending = self._pending_of(context)
+            reply = self._pending_reply(question, pending, context) if pending else None
+            if isinstance(reply, Answer):
+                return reply
+            if reply:
+                route, question = reply                # 'yes' or a symbol: the waiting question, now with its company
+                routed = Routed(route)
+            else:
+                routed = route_question(question, self.chain, self.resolver, today, context)
+                route = routed.route
+            context = replace(context, pending="")     # whatever happens next, the old question no longer waits
             if route.tool == "smalltalk":
                 return Answer(HELP, "fixed", route, None, "fixed", (), context, routed)
             if route.tool == "unsupported":
@@ -140,7 +206,10 @@ class Bot:
             text, writer, problems, w_attempts, shown = self._compose(packet, question)
             footer = "" if packet.status == "clarify" else build_footer(packet, factors=shown)
             footer_html = "" if packet.status == "clarify" else build_footer(packet, factors=shown, html_links=True)
-            new_ctx = Context(packet.symbol, packet.name) if packet.symbol and packet.status != "clarify" else context
+            if packet.status == "clarify":
+                new_ctx = self._with_pending(context, route, question, packet)
+            else:
+                new_ctx = Context(packet.symbol, packet.name) if packet.symbol else context
             return Answer(text + ("\n\n" + footer if footer else ""), packet.kind, route, packet, writer,
                           tuple(problems), new_ctx, routed, w_attempts, body=text, footer_html=footer_html)
         except Exception as e:  # noqa: BLE001 - the bot must always answer; log the type only (no secrets)

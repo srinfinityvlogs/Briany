@@ -159,7 +159,8 @@ def test_clarifications_and_refusals_never_reach_the_model():
     p = FP("groq", ToolCall("why_moved", {"query": "tata"}))
     ans = bot([p]).ask("why is tata up")
     assert ans.kind == "clarify" and ans.writer == "code" and ans.text.startswith("Did you mean")
-    assert "Sources:" not in ans.text and ans.context == Context() and p.write_calls == []
+    assert "Sources:" not in ans.text and p.write_calls == []
+    assert ans.context.last_symbol == "" and json.loads(ans.context.pending)["q"] == "why is tata up"    # the question waits for a reply
     q = FP("groq", WHY)
     refused = bot([q], store=build_store(meta=None)).ask("why is acme up")
     assert refused.text.startswith("I can't give a reliable figure") and "could not be verified" in refused.text

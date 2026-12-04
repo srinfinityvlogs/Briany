@@ -128,15 +128,20 @@ class State:
         try:
             raw = self.r.get(f"tg:ctx:{uid}")
             data = json.loads(raw) if raw else {}
-            return Context(str(data.get("s", "")), str(data.get("n", "")))
+            return Context(str(data.get("s", "")), str(data.get("n", "")), str(data.get("p", "")))
         except Exception as e:  # noqa: BLE001
             log.warning("redis context load failed: %s", type(e).__name__)
             return Context()
 
     def save_context(self, uid: int, ctx: Context) -> None:
         try:
-            if ctx.last_symbol:
-                self.r.set(f"tg:ctx:{uid}", json.dumps({"s": ctx.last_symbol, "n": ctx.last_name}), ex=self.context_ttl)
+            if ctx.last_symbol or ctx.pending:
+                data = {"s": ctx.last_symbol, "n": ctx.last_name}
+                if ctx.pending:
+                    data["p"] = ctx.pending                # a clarification waiting for 'yes' or a symbol
+                self.r.set(f"tg:ctx:{uid}", json.dumps(data), ex=self.context_ttl)
+            else:
+                self.r.delete(f"tg:ctx:{uid}")             # nothing to remember, and an old waiting question must not survive
         except Exception as e:  # noqa: BLE001
             log.warning("redis context save failed: %s", type(e).__name__)
 
