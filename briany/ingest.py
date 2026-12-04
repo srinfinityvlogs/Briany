@@ -203,9 +203,11 @@ def main(argv=None):
         return
     if a.refresh_actions:
         from briany.nse import NseClient
-        from briany.refresh_actions import refresh_actions
+        from briany.refresh_actions import refresh_job
         today_ist = datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
-        refresh_actions(store, NseClient(min_interval=settings.nse_min_interval_seconds), today_ist)
+        code = refresh_job(store, NseClient(min_interval=settings.nse_min_interval_seconds), today_ist)
+        if code:
+            sys.exit(code)
         return
     if a.purge_legacy:
         from briany.store import purge_legacy

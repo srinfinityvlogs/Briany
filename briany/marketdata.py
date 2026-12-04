@@ -225,7 +225,10 @@ def period_return(store, symbol: str, end: str, start_target: str, actions=(), j
     return ReturnResult("ok", symbol, _pct(e.close, s.close), start_day, s.close, end_day, e.close)
 
 
-def load_blockers(store, symbol: str, today: str, max_age_days: int = 3):
+ACTIONS_MAX_AGE_DAYS = 3      # older than this and every price-move and return answer is refused (see load_blockers)
+
+
+def load_blockers(store, symbol: str, today: str, max_age_days: int = ACTIONS_MAX_AGE_DAYS):
     """(blocking corporate actions for symbol, status). status is 'ok' or 'actions_unavailable: ...'.
     A missing or stale copy is NEVER treated as 'no corporate actions'; callers must refuse to answer."""
     meta = store.get_actions_meta()
