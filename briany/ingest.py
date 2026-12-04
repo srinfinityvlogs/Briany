@@ -173,6 +173,8 @@ def main(argv=None):
     ap.add_argument("--check", action="store_true", help="read-only report on what is stored")
     ap.add_argument("--refresh-instruments", action="store_true",
                     help="store the instrument list from the newest stored day's file")
+    ap.add_argument("--skip-if-fresh", action="store_true",
+                    help="with --refresh-actions: do nothing (and do not call NSE) when the copy was already refreshed today")
     ap.add_argument("--refresh-actions", action="store_true",
                     help="replace the stored copy of NSE corporate actions")
     ap.add_argument("--rebuild-jumps", action="store_true", help="recompute large-move records from stored days")
@@ -203,8 +205,11 @@ def main(argv=None):
         return
     if a.refresh_actions:
         from briany.nse import NseClient
-        from briany.refresh_actions import refresh_job
+        from briany.refresh_actions import is_fresh, refresh_job
         today_ist = datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+        if a.skip_if_fresh and is_fresh(store, today_ist):
+            print(f"corporate actions already refreshed today ({today_ist}); nothing to do")
+            return
         code = refresh_job(store, NseClient(min_interval=settings.nse_min_interval_seconds), today_ist)
         if code:
             sys.exit(code)

@@ -35,6 +35,13 @@ def refresh_actions(store, nse, today: str, back_days: int = 400, ahead_days: in
     return meta
 
 
+def is_fresh(store, today: str) -> bool:
+    """True when the stored copy was refreshed today (IST). The scheduled refresh-actions workflow tries many times a day, because NSE
+    refuses some GitHub addresses and a new run usually gets another one; once one attempt has worked, the rest need not call NSE."""
+    meta = store.get_actions_meta()
+    return bool(meta) and meta.get("updated") == today
+
+
 def _days(n: int) -> str:
     return "1 day" if n == 1 else f"{n} days"
 

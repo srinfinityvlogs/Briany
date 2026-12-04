@@ -1,0 +1,36 @@
+name: refresh-actions
+
+# NSE's website API refuses some of GitHub's addresses with HTTP 403, on and off. Waiting on the same address does not help, but a
+# new run usually gets a different one, so this tries often. Once the stored copy was refreshed today the remaining runs do nothing
+# (no call to NSE). The copy must be at most 3 days old or the bot refuses every price-move and return answer.
+on:
+  schedule:                       # never at minute 0; roughly every three hours, every day of the week
+    - cron: "14 0 * * *"          # 05:44 IST
+    - cron: "7 3 * * *"           # 08:37 IST
+    - cron: "13 6 * * *"          # 11:43 IST
+    - cron: "8 9 * * *"           # 14:38 IST
+    - cron: "21 12 * * *"         # 17:51 IST
+    - cron: "12 15 * * *"         # 20:42 IST
+    - cron: "26 18 * * *"         # 23:56 IST
+    - cron: "9 21 * * *"          # 02:39 IST
+  workflow_dispatch:
+
+concurrency:
+  group: refresh-actions
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-ingest.txt
+      - name: Refresh the corporate-actions copy unless it was already refreshed today
+        env:
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          REDIS_MAX_MEMORY_MB: "30"
+        run: python -m briany.ingest --refresh-actions --skip-if-fresh
