@@ -127,7 +127,8 @@ class FakeYahoo:
 
 def good_session(payload=None, splits=None):
     return FakeSession({"/v2/stocks/bars": [Resp(200, payload or alpaca_payload())],
-                        "/v1/corporate-actions": [Resp(200, splits or splits_payload())]})
+                        "/v1/corporate-actions": [Resp(200, splits or splits_payload())],
+                        "/v1beta1/news": [Resp(200, {"news": [], "next_page_token": None})]})
 
 
 def good_yahoo(**kw):

@@ -17,7 +17,7 @@ import argparse
 import os
 import sys
 import time
-from datetime import date as Date, datetime
+from datetime import date as Date, datetime, timedelta, timezone
 
 from briany import us_data as D
 from briany import us_sources as S
@@ -102,6 +102,90 @@ def ingest_us(store, session, headers, get=S.curl_get, now=None, sleep=time.slee
     else:
         lines.append("WARN yahoo: skipped, no Alpaca data to line it up with")
     return lines, errors
+
+
+def _utc(now_et, **delta):
+    return (now_et.astimezone(timezone.utc) - timedelta(**delta)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def ingest_news(store, session, headers, now_et, sleep=time.sleep, waits=S.RETRY_WAITS):
+    """Headlines for the nine symbols, from the last NEWS_DAYS days. Optional: a symbol that cannot be read keeps its previous headlines
+    (a WARN line) and nothing here ever changes the exit code. ETFs often have none (SPY and IWM had 0 on 5 Dec 2026)."""
+    start = _utc(now_et, days=D.NEWS_DAYS)
+    symbols, series, lines = dict((store.get_us_meta("news") or {}).get("symbols", {})), {}, []
+    for i, sym in enumerate(D.ALPACA_SYMBOLS):
+        if i:
+            sleep(0.4)
+        try:
+            rows = D.parse_news(S.fetch_alpaca_news(session, headers, sym, start, sleep, waits), sym, now_et)
+        except (S.UsFetchError, D.UsDataError) as e:
+            lines.append(f"WARN {e} ({sym}); keeping the previous headlines")
+            continue
+        series[sym] = rows
+        symbols[sym] = {"count": len(rows), "newest": rows[0][0] if rows else None, "fetched": _utc(now_et)}
+    if not series:
+        return lines + ["WARN news: no symbol could be read; nothing written, the stored headlines are unchanged"]
+    store.put_us_source("news", series, {"v": 1, "source": "alpaca-news", "asof": _utc(now_et), "symbols": symbols}, kind="n")
+    return lines + [f"ok   news: {len(series)} of {len(D.ALPACA_SYMBOLS)} symbols, {sum(len(r) for r in series.values())} headlines"]
+
+
+def ingest_filings(store, session, user_agent, now_et, sleep=time.sleep, waits=S.RETRY_WAITS):
+    """The latest 8-K, 10-Q and 10-K entries of the five companies, from SEC. Optional like the news; the ETFs file none of these."""
+    symbols, series, lines = dict((store.get_us_meta("edgar") or {}).get("symbols", {})), {}, []
+    for i, (sym, cik) in enumerate(D.EDGAR_CIKS.items()):
+        if i:
+            sleep(0.3)                                   # SEC allows 10 requests a second; this stays far below
+        try:
+            rows = D.parse_filings(S.fetch_submissions(session, user_agent, cik, sleep, waits), sym, cik)
+        except (S.UsFetchError, D.UsDataError) as e:
+            lines.append(f"WARN {e} ({sym}); keeping the previous filings")
+            continue
+        series[sym] = rows
+        symbols[sym] = {"count": len(rows), "newest": rows[0][0], "fetched": _utc(now_et)}
+    if not series:
+        return lines + ["WARN filings: no company could be read; nothing written, the stored filings are unchanged"]
+    store.put_us_source("edgar", series, {"v": 1, "source": "sec-edgar", "asof": _utc(now_et), "symbols": symbols}, kind="f")
+    return lines + [f"ok   filings: {len(series)} of {len(D.EDGAR_CIKS)} companies, {sum(len(r) for r in series.values())} entries"]
+
+
+def ingest_extras(store, session, headers, sec_ua="", now=None, sleep=time.sleep, waits=S.RETRY_WAITS):
+    """News and filings: report lines only, never an error."""
+    now_et = now or datetime.now(D.ET)
+    lines = ingest_news(store, session, headers, now_et, sleep, waits)
+    if sec_ua:
+        return lines + ingest_filings(store, session, sec_ua, now_et, sleep, waits)
+    return lines + ["WARN edgar: SEC_USER_AGENT is not set; filings skipped"]
+
+
+def extras_notes(store, now=None, max_age_days=3):
+    """Read-only notes for --verify. News and filings are optional, so these are never problems."""
+    now_et, lines = now or datetime.now(D.ET), []
+    for source, label in (("news", "headlines"), ("edgar", "filings")):
+        meta = store.get_us_meta(source)
+        if not meta:
+            lines.append(f"note {label} are not stored")
+            continue
+        age = (now_et.astimezone(timezone.utc) - datetime.fromisoformat(meta["asof"])).days
+        if age > max_age_days:
+            lines.append(f"note {label} were last refreshed {age} days ago ({meta['asof'][:10]})")
+    return lines
+
+
+def extras_report(store):
+    lines = []
+    for source, kind, label in (("news", "n", "headlines"), ("edgar", "f", "filings")):
+        meta = store.get_us_meta(source)
+        if not meta:
+            lines.append(f"{label}: nothing stored")
+            continue
+        lines.append(f"{label}: refreshed {meta['asof']}")
+        total = 0
+        for sym, info in sorted(meta["symbols"].items()):
+            size = store.us_series_bytes(sym, kind)
+            total += size
+            lines.append(f"  {sym}: {info['count']} stored, newest {info['newest'] or '-'} ({size / 1000:.1f} KB)")
+        lines.append(f"  stored size: {total / 1000:.1f} KB (compressed)")
+    return lines
 
 
 def verify_us(store, now=None):
@@ -191,10 +275,10 @@ def main(argv=None):
         print(f"redis memory: {used / 1e6:.1f} MB used" + (f" of {limit / 1e6:.1f} MB" if limit else " (no limit reported)"))
     if a.verify:
         lines, ok = verify_us(store)
-        print("\n".join(lines))
+        print("\n".join(lines + extras_notes(store)))
         sys.exit(0 if ok else 1)
     if a.check:
-        print("\n".join(us_report(store)))
+        print("\n".join(us_report(store) + extras_report(store)))
         return
     key, secret = os.environ.get("ALPACA_KEY_ID", "").strip(), os.environ.get("ALPACA_SECRET_KEY", "").strip()
     if not key or not secret:
@@ -202,9 +286,11 @@ def main(argv=None):
     if mem and mem[1] and mem[0] > 0.9 * mem[1]:
         sys.exit("Redis is more than 90% full; refusing to write. Free space first.")
     import requests
-    lines, errors = ingest_us(store, requests.Session(), S.alpaca_headers(key, secret), get=S.curl_get)
+    session, headers = requests.Session(), S.alpaca_headers(key, secret)
+    lines, errors = ingest_us(store, session, headers, get=S.curl_get)
+    lines += ingest_extras(store, session, headers, " ".join(os.environ.get("SEC_USER_AGENT", "").split()), sleep=time.sleep)
     print("\n".join(lines))
-    print("\n".join(us_report(store)))
+    print("\n".join(us_report(store) + extras_report(store)))
     sys.exit(1 if errors else 0)
 
 

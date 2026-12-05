@@ -32,6 +32,7 @@ FLOW_DAYS_KEY = "flz:days"        # fully stored FII/DII and deal records, membe
 FLOW_PREFIX = "flz:"
 US_SERIES_PREFIX = "usz:s:"       # one symbol's whole window of daily bars
 US_META_PREFIX = "usz:meta:"      # per source: refresh time, newest day, span of each series, split list
+# a US series has a kind: "s" daily bars (usz:s:SPY), "n" news headlines (usz:n:AAPL), "f" SEC filings (usz:f:AAPL)
 LEGACY_PATTERN = "px:*"
 
 
@@ -211,21 +212,21 @@ class MemoryStore:
         return old
 
     # --- US markets: a source's series and meta are replaced together ---
-    def put_us_source(self, source, series, meta):
+    def put_us_source(self, source, series, meta, kind="s"):
         for sym, rows in series.items():
-            self.us_series[sym] = pack_us(rows)
+            self.us_series[_us_mem_key(kind, sym)] = pack_us(rows)
         self.us_meta[source] = json.dumps(meta, separators=(",", ":"))
 
-    def get_us_series(self, symbol):
-        blob = self.us_series.get(symbol)
+    def get_us_series(self, symbol, kind="s"):
+        blob = self.us_series.get(_us_mem_key(kind, symbol))
         return unpack_us(blob) if blob else []
 
     def get_us_meta(self, source):
         blob = self.us_meta.get(source)
         return json.loads(blob) if blob else None
 
-    def us_series_bytes(self, symbol):
-        return len(self.us_series.get(symbol, ""))
+    def us_series_bytes(self, symbol, kind="s"):
+        return len(self.us_series.get(_us_mem_key(kind, symbol), ""))
 
 
 def pack_flow(record: dict) -> str:
@@ -236,6 +237,10 @@ def pack_flow(record: dict) -> str:
 
 def unpack_flow(blob: str) -> dict:
     return json.loads(zlib.decompress(base64.b64decode(blob)).decode("utf-8"))
+
+
+def _us_mem_key(kind: str, symbol: str) -> str:
+    return symbol if kind == "s" else f"{kind}:{symbol}"          # bars keep their old in-memory key
 
 
 def pack_us(rows: list) -> str:
@@ -432,21 +437,21 @@ class RedisStore:
         return list(old)
 
     # --- US markets: a source's series and meta are replaced together ---
-    def put_us_source(self, source, series, meta):
+    def put_us_source(self, source, series, meta, kind="s"):
         pipe = self.r.pipeline(transaction=True)          # MULTI/EXEC: all of it or none of it
         for sym, rows in series.items():
-            pipe.set(f"{US_SERIES_PREFIX}{sym}", pack_us(rows))
+            pipe.set(f"usz:{kind}:{sym}", pack_us(rows))
         pipe.set(f"{US_META_PREFIX}{source}", json.dumps(meta, separators=(",", ":")))    # last
         pipe.execute()
 
-    def get_us_series(self, symbol):
-        blob = self.r.get(f"{US_SERIES_PREFIX}{symbol}")
+    def get_us_series(self, symbol, kind="s"):
+        blob = self.r.get(f"usz:{kind}:{symbol}")
         return unpack_us(blob) if blob else []
 
     def get_us_meta(self, source):
         blob = self.r.get(f"{US_META_PREFIX}{source}")
         return json.loads(blob) if blob else None
 
-    def us_series_bytes(self, symbol):
-        return len(self.r.get(f"{US_SERIES_PREFIX}{symbol}") or "")
+    def us_series_bytes(self, symbol, kind="s"):
+        return len(self.r.get(f"usz:{kind}:{symbol}") or "")
 

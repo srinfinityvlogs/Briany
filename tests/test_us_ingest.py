@@ -427,6 +427,7 @@ def test_a_full_run_through_the_command_line_stores_and_exits_green(cli, monkeyp
         def now(cls, tz=None):
             return NOW
     monkeypatch.setattr("briany.us_ingest.datetime", Frozen)
+    monkeypatch.setattr("time.sleep", lambda s: None)
     monkeypatch.setenv("ALPACA_KEY_ID", "k")
     monkeypatch.setenv("ALPACA_SECRET_KEY", "s")
     monkeypatch.setattr(requests, "Session", lambda: good_session())

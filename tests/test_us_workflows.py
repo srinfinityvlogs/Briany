@@ -50,6 +50,15 @@ def test_verify_us_shares_the_ingest_lock_and_judges_with_the_read_only_check():
     assert all(c[4] == "2-6" for c in crons(doc))
 
 
+def test_the_sec_contact_string_reaches_both_jobs_as_a_secret_in_the_environment():
+    ingest = [s for s in load("ingest-us.yml")["jobs"]["ingest"]["steps"] if "briany.us_ingest" in s.get("run", "")][0]
+    verify = [s for s in load("verify-us.yml")["jobs"]["verify"]["steps"] if s.get("run", "").strip() == "python -m briany.us_ingest || true"][0]
+    for step in (ingest, verify):
+        assert step["env"]["SEC_USER_AGENT"] == "${{ secrets.SEC_USER_AGENT }}"
+    read_only = [s for s in load("verify-us.yml")["jobs"]["verify"]["steps"] if s.get("run", "").strip().endswith("--verify")][0]
+    assert "SEC_USER_AGENT" not in read_only["env"]
+
+
 def test_no_secret_is_written_into_a_command_line():
     for name in ("ingest-us.yml", "verify-us.yml"):
         for job in load(name)["jobs"].values():

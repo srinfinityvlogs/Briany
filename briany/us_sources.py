@@ -18,6 +18,8 @@ YAHOO_CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=2y&
 RETRY_WAITS = (15, 60)         # seconds before asking again after a 429, a 5xx or a network error
 YAHOO_WAITS = (5, 20)
 MAX_PAGES = 20
+NEWS_PAGES = 3
+SEC_SUBMISSIONS = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 PAGE_LIMIT = 10000             # unverified maximum; a next_page_token is followed whatever the limit is
 RETRY_STATUS = (429, 500, 502, 503, 504)
 
@@ -58,9 +60,9 @@ def _json(label, get, waits, sleep):
     raise AssertionError("unreachable")
 
 
-def _pages(label, session, url, params, headers, extract, waits, sleep):
+def _pages(label, session, url, params, headers, extract, waits, sleep, max_pages=MAX_PAGES, stop_quietly=False):
     out, token = [], None
-    for _ in range(MAX_PAGES):
+    for _ in range(max_pages):
         page = dict(params)
         if token:
             page["page_token"] = token
@@ -69,7 +71,9 @@ def _pages(label, session, url, params, headers, extract, waits, sleep):
         token = body.get("next_page_token") if isinstance(body, dict) else None
         if not token:
             return out
-    raise UsFetchError(f"{label}: still more pages after {MAX_PAGES}")
+    if stop_quietly:
+        return out
+    raise UsFetchError(f"{label}: still more pages after {max_pages}")
 
 
 def fetch_alpaca_bars(session, headers, symbols, start, sleep=time.sleep, waits=RETRY_WAITS) -> dict:
@@ -103,6 +107,31 @@ def fetch_alpaca_splits(session, headers, symbols, start, end, sleep=time.sleep,
 
     return [a for page in _pages("alpaca splits", session, ALPACA_DATA + "/v1/corporate-actions", params, headers,
                                  extract, waits, sleep) for a in page]
+
+
+def fetch_alpaca_news(session, headers, symbol, start, sleep=time.sleep, waits=RETRY_WAITS) -> list:
+    """News items for one symbol from `start` (UTC, RFC 3339), newest first, at most NEWS_PAGES pages of 50. Newest first, so cutting
+    off at the page limit loses only the oldest items, which is not an error."""
+    params = {"symbols": symbol, "start": start, "limit": 50, "sort": "desc"}
+
+    def extract(body):
+        news = body.get("news") if isinstance(body, dict) else None
+        if not isinstance(news, list):
+            raise UsFetchError("alpaca news: unexpected response shape")
+        return news
+
+    pages = _pages("alpaca news", session, ALPACA_DATA + "/v1beta1/news", params, headers, extract, waits, sleep,
+                   max_pages=NEWS_PAGES, stop_quietly=True)
+    return [n for page in pages for n in page]
+
+
+def fetch_submissions(session, user_agent, cik, sleep=time.sleep, waits=RETRY_WAITS) -> dict:
+    """SEC's submissions JSON for one CIK. SEC asks every automated request to identify itself in the User-Agent."""
+    body = _json("sec submissions", lambda: session.get(SEC_SUBMISSIONS.format(cik=int(cik)), timeout=60,
+                                                       headers={"User-Agent": user_agent, "Accept": "application/json"}), waits, sleep)
+    if not isinstance(body, dict):
+        raise UsFetchError("sec submissions: unexpected response shape")
+    return body
 
 
 def curl_get(url, timeout=25):

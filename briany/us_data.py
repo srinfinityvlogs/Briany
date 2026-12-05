@@ -32,6 +32,38 @@ HISTORY_TOLERANCE = 0.005       # an earlier close that moves by more than 0.5% 
 STALE_AFTER_DAYS = 4            # verify: the newest stored day may be this old (a holiday weekend gives 4 days)
 MAX_GAP_DAYS = 5                # verify: no two neighbouring stored days of the anchor may be further apart
 
+NEWS_DAYS = 14                  # headlines older than this are not kept
+NEWS_MAX = 30                   # per symbol, newest first
+HEADLINE_MAX = 300
+FILINGS_KEEP = 10               # per company, newest first
+FILING_FORMS = ("8-K", "10-Q", "10-K")
+# CIK numbers as SEC's company_tickers.json gave them on 5 Dec 2026; the submissions answer must agree (see parse_filings)
+EDGAR_CIKS = {"AAPL": 320193, "MSFT": 789019, "NVDA": 1045810, "JPM": 19617, "KO": 21344}
+_ACCESSION = re.compile(r"\d{10}-\d{2}-\d{6}")
+
+# Form 8-K item titles (SEC's own list); the 'items' column of a filing holds codes such as "2.02,9.01"
+ITEM_TITLES = {
+    "1.01": "Entry into a Material Definitive Agreement", "1.02": "Termination of a Material Definitive Agreement",
+    "1.03": "Bankruptcy or Receivership", "1.04": "Mine Safety - Reporting of Shutdowns and Patterns of Violations",
+    "1.05": "Material Cybersecurity Incidents", "2.01": "Completion of Acquisition or Disposition of Assets",
+    "2.02": "Results of Operations and Financial Condition",
+    "2.03": "Creation of a Direct Financial Obligation or an Obligation under an Off-Balance Sheet Arrangement",
+    "2.04": "Triggering Events That Accelerate or Increase a Direct Financial Obligation",
+    "2.05": "Costs Associated with Exit or Disposal Activities", "2.06": "Material Impairments",
+    "3.01": "Notice of Delisting or Failure to Satisfy a Continued Listing Rule or Standard; Transfer of Listing",
+    "3.02": "Unregistered Sales of Equity Securities", "3.03": "Material Modification to Rights of Security Holders",
+    "4.01": "Changes in Registrant's Certifying Accountant",
+    "4.02": "Non-Reliance on Previously Issued Financial Statements or a Related Audit Report",
+    "5.01": "Changes in Control of Registrant",
+    "5.02": "Departure of Directors or Certain Officers; Election of Directors; Appointment of Certain Officers; Compensatory Arrangements",
+    "5.03": "Amendments to Articles of Incorporation or Bylaws; Change in Fiscal Year",
+    "5.04": "Temporary Suspension of Trading Under Registrant's Employee Benefit Plans",
+    "5.05": "Amendments to the Registrant's Code of Ethics, or Waiver of a Provision of the Code of Ethics",
+    "5.06": "Change in Shell Company Status", "5.07": "Submission of Matters to a Vote of Security Holders",
+    "5.08": "Shareholder Director Nominations", "6.01": "ABS Informational and Computational Material",
+    "7.01": "Regulation FD Disclosure", "8.01": "Other Events", "9.01": "Financial Statements and Exhibits",
+}
+
 _BAR_T = re.compile(r"(\d{4}-\d{2}-\d{2})T0[45]:00:00Z")
 
 
@@ -177,3 +209,82 @@ def build_meta(source: str, series: dict, now: datetime, **extra) -> dict:
     symbols = {s: {"first": r[0][0], "last": r[-1][0], "rows": len(r)} for s, r in series.items() if r}
     return {"v": 1, "source": source, "asof": now.astimezone(timezone.utc).isoformat(timespec="seconds"),
             "latest_day": max(v["last"] for v in symbols.values()), "symbols": symbols, **extra}
+
+
+def parse_news(items, symbol: str, now: datetime, days: int = NEWS_DAYS, max_items: int = NEWS_MAX) -> list:
+    """Alpaca news items -> [[created_utc, headline, url, source, id], ...] newest first. Only what an answer may show: the headline, its
+    time, its source and its link (never the body). An item without a time, a headline or an http(s) link, one that does not name the
+    symbol, one older than `days`, and a repeated id are dropped."""
+    cutoff = (now.astimezone(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows, seen = [], set()
+    for n in items or []:
+        if not isinstance(n, dict):
+            continue
+        try:
+            created = datetime.fromisoformat(str(n.get("created_at")).replace("Z", "+00:00")).astimezone(timezone.utc)
+        except ValueError:
+            continue
+        stamp = created.strftime("%Y-%m-%dT%H:%M:%SZ")
+        headline = " ".join(str(n.get("headline") or "").split())[:HEADLINE_MAX]
+        url = str(n.get("url") or "")
+        syms = n.get("symbols")
+        key = str(n.get("id")) if n.get("id") is not None else headline
+        if (not headline or not url.startswith(("https://", "http://")) or stamp < cutoff or key in seen
+                or (isinstance(syms, list) and symbol not in syms)):
+            continue
+        seen.add(key)
+        rows.append([stamp, headline, url, " ".join(str(n.get("source") or "").split())[:40], key])
+    rows.sort(key=lambda r: r[0], reverse=True)
+    return rows[:max_items]
+
+
+def parse_filings(obj, symbol: str, cik: int) -> list:
+    """SEC submissions JSON -> [[filing_date, form, report_date, items, accession, primary_document], ...] for 8-K, 10-Q and 10-K,
+    newest first, at most FILINGS_KEEP. Refuses an answer that is for another CIK or does not list the ticker."""
+    try:
+        same = int(obj.get("cik")) == cik
+    except (AttributeError, TypeError, ValueError):
+        same = False
+    if not same:
+        raise UsDataError(f"{symbol}: SEC answered for another company than CIK {cik}")
+    if symbol not in (obj.get("tickers") or []):
+        raise UsDataError(f"{symbol}: not among the tickers SEC lists for CIK {cik}")
+    recent = (obj.get("filings") or {}).get("recent") or {}
+    forms = recent.get("form") or []
+    cols = {k: recent.get(k) or [] for k in ("filingDate", "accessionNumber", "primaryDocument", "reportDate", "items")}
+    if any(len(cols[k]) != len(forms) for k in ("filingDate", "accessionNumber", "primaryDocument")):
+        raise UsDataError(f"{symbol}: SEC's filing columns do not line up")
+    rows = []
+    for i, form in enumerate(forms):
+        if form not in FILING_FORMS:
+            continue
+        day, acc, doc = cols["filingDate"][i], cols["accessionNumber"][i], cols["primaryDocument"][i]
+        try:
+            Date.fromisoformat(day)
+        except (TypeError, ValueError):
+            raise UsDataError(f"{symbol}: a filing has the date {day!r}") from None
+        if not _ACCESSION.fullmatch(str(acc)) or not doc or "/" in str(doc):
+            raise UsDataError(f"{symbol}: a filing has the accession {acc!r} and the document {doc!r}")
+        report = cols["reportDate"][i] if i < len(cols["reportDate"]) else ""
+        items = cols["items"][i] if i < len(cols["items"]) else ""
+        rows.append([day, form, report or "", items or "", acc, doc])
+    rows.sort(key=lambda r: (r[0], r[4]), reverse=True)
+    if not rows:
+        raise UsDataError(f"{symbol}: no 8-K, 10-Q or 10-K among SEC's recent filings")
+    return rows[:FILINGS_KEEP]
+
+
+def filing_url(cik: int, accession: str, document: str) -> str:
+    """Where EDGAR serves a filing's main document (checked on 5 Dec 2026): CIK without leading zeros, accession without hyphens."""
+    return f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{document}"
+
+
+def describe_items(items: str) -> list:
+    """'2.02,9.01' -> ['2.02 Results of Operations and Financial Condition', '9.01 Financial Statements and Exhibits']; an unknown code
+    is kept as it is."""
+    out = []
+    for code in str(items or "").split(","):
+        code = code.strip()
+        if code:
+            out.append(f"{code} {ITEM_TITLES[code]}" if code in ITEM_TITLES else code)
+    return out

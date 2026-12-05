@@ -24,6 +24,7 @@ jobs:
           REDIS_URL: ${{ secrets.REDIS_URL }}
           ALPACA_KEY_ID: ${{ secrets.ALPACA_KEY_ID }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           REDIS_MAX_MEMORY_MB: "30"
         run: python -m briany.us_ingest || true
       - name: Verify the stored US prices (red run = stale, short or inconsistent)
