@@ -18,6 +18,7 @@ Usage: python scripts/us_samples.py --out us-samples.json --tag sat-halfday
 from __future__ import annotations
 
 import argparse
+import collections
 import json
 import os
 import sys
@@ -40,6 +41,9 @@ BROWSER_UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 SEC_TICKERS = "https://www.sec.gov/files/company_tickers.json"
 SEC_SUBMISSIONS = "https://data.sec.gov/submissions/CIK0000320193.json"  # Apple
+SEC_TICKERS_MF = "https://www.sec.gov/files/company_tickers_mf.json"       # UNVERIFIED path: the funds and ETFs list
+EDGAR_STOCKS = ("AAPL", "MSFT", "NVDA", "JPM", "KO")                         # single companies: they file 8-K, 10-Q and 10-K
+EDGAR_ETFS = ("SPY", "QQQ", "DIA", "IWM")                                    # funds: not expected in company_tickers.json
 
 
 # ---------------------------------------------------------------- safety helpers
@@ -176,10 +180,16 @@ def summarize_alpaca_bars(obj: dict) -> dict:
 def summarize_alpaca_news(obj: dict) -> dict:
     items = obj.get("news") or []
     stamps = [n.get("created_at") for n in items if n.get("created_at")]
+    content = [len(str(n.get("content") or "")) for n in items]
     return {"rows": len(items),
             "keys": sorted(items[0].keys()) if items else [],
             "oldest": min(stamps) if stamps else None,
             "newest": max(stamps) if stamps else None,
+            "sources": dict(collections.Counter(str(n.get("source")) for n in items).most_common(5)),
+            "multi_symbol_items": sum(1 for n in items if len(n.get("symbols") or []) > 1),
+            "empty_summary": sum(1 for n in items if not n.get("summary")),
+            "avg_content_chars": round(sum(content) / len(content)) if content else 0,
+            "has_next_page": bool(obj.get("next_page_token")),
             "sample": [{"created_at": n.get("created_at"), "source": n.get("source"),
                         "headline": str(n.get("headline", ""))[:120]} for n in items[:3]]}
 
@@ -241,21 +251,45 @@ def summarize_company_tickers(obj, want: str = "AAPL") -> dict:
     return {"rows": len(entries), "sample": hit}
 
 
+def _at(seq, i):
+    return seq[i] if i < len(seq) else None
+
+
 def summarize_submissions(obj: dict, limit: int = 5) -> dict:
     recent = ((obj or {}).get("filings") or {}).get("recent") or {}
     forms = recent.get("form") or []
-    dates = recent.get("filingDate") or []
-    accs = recent.get("accessionNumber") or []
+    cols = {"filing_date": recent.get("filingDate") or [], "accession": recent.get("accessionNumber") or [],
+            "report_date": recent.get("reportDate") or [], "items": recent.get("items") or [],
+            "primary_document": recent.get("primaryDocument") or [], "description": recent.get("primaryDocDescription") or []}
     keep = []
     for i, form in enumerate(forms):
         if form in ("8-K", "10-Q", "10-K"):
-            keep.append({"form": form,
-                         "filing_date": dates[i] if i < len(dates) else None,
-                         "accession": accs[i] if i < len(accs) else None})
+            keep.append({"form": form, **{k: _at(v, i) for k, v in cols.items()}})
             if len(keep) == limit:
                 break
-    return {"name": (obj or {}).get("name"), "recent_rows": len(forms),
+    return {"name": (obj or {}).get("name"), "cik": (obj or {}).get("cik"), "tickers": (obj or {}).get("tickers"),
+            "exchanges": (obj or {}).get("exchanges"), "recent_rows": len(forms), "recent_keys": sorted(recent.keys()),
             "latest_filings": keep}
+
+
+def summarize_ticker_lookup(obj, symbols) -> dict:
+    """Which of these tickers are in SEC's company_tickers.json, with their CIK and title."""
+    entries = list(obj.values()) if isinstance(obj, dict) else []
+    by_ticker = {e.get("ticker"): e for e in entries if isinstance(e, dict)}
+    found = {s: {"cik": by_ticker[s].get("cik_str"), "title": by_ticker[s].get("title")} for s in symbols if s in by_ticker}
+    return {"found": found, "missing": [s for s in symbols if s not in by_ticker]}
+
+
+def summarize_mf_tickers(obj, want=EDGAR_ETFS) -> dict:
+    fields, data = (obj or {}).get("fields") or [], (obj or {}).get("data") or []
+    idx = fields.index("symbol") if "symbol" in fields else None
+    found = {} if idx is None else {row[idx]: dict(zip(fields, row)) for row in data if len(row) > idx and row[idx] in want}
+    return {"rows": len(data), "fields": fields, "found": found, "missing": [s for s in want if s not in found]}
+
+
+def filing_document_url(cik, accession: str, document: str) -> str:
+    """Where EDGAR serves a filing's main document: the CIK without leading zeros, the accession number without hyphens."""
+    return f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{document}"
 
 
 # ---------------------------------------------------------------- alpaca arm
@@ -299,6 +333,11 @@ def alpaca_probes(env, now, opener=urllib.request.urlopen, sleep=time.sleep, pau
         # UNVERIFIED endpoints: a non-200 is a finding, not a bug.
         ("alpaca_news_aapl_UNVERIFIED", ALPACA_DATA + "/v1beta1/news?symbols=AAPL&limit=3", summarize_alpaca_news),
         ("alpaca_news_aapl_limit50_UNVERIFIED", ALPACA_DATA + "/v1beta1/news?symbols=AAPL&limit=50", summarize_alpaca_news),
+        ("alpaca_news_aapl_since_7d_UNVERIFIED", ALPACA_DATA + "/v1beta1/news?" + urllib.parse.urlencode(
+            {"symbols": "AAPL", "limit": 50, "sort": "desc", "start": (now - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")}),
+         summarize_alpaca_news),
+        *[(f"alpaca_news_{s}_limit50_UNVERIFIED", ALPACA_DATA + f"/v1beta1/news?symbols={s}&limit=50", summarize_alpaca_news)
+          for s in ALPACA_SYMBOLS if s != "AAPL"],
         ("alpaca_corporate_actions_nvda_UNVERIFIED",
          ALPACA_DATA + "/v1/corporate-actions?" + urllib.parse.urlencode(
              {"symbols": SPLIT_SYMBOL, "types": "forward_split",
@@ -409,13 +448,39 @@ def edgar_probes(env, opener=urllib.request.urlopen, sleep=time.sleep, pause=0.2
     if not ua:
         return [{"name": "edgar", "skipped": "missing env: SEC_USER_AGENT"}]
     headers = {"User-Agent": ua, "Accept": "application/json"}
-    out = []
-    for name, url, summarize in (
-        ("edgar_company_tickers", SEC_TICKERS, summarize_company_tickers),
-        ("edgar_submissions_aapl", SEC_SUBMISSIONS, summarize_submissions),
-    ):
-        out.append(run_probe(name, url, headers, summarize, opener=opener))
+    rec, body = fetch(SEC_TICKERS, headers, opener=opener)
+    rec["name"] = "edgar_company_tickers"
+    finish(rec, body, summarize_company_tickers)
+    parsed = parse_json(body) if rec.get("status") == 200 else None
+    if "summary" in rec and isinstance(parsed, dict):
+        rec["summary"].update(summarize_ticker_lookup(parsed, EDGAR_STOCKS + EDGAR_ETFS))
+    out = [rec]
+    sleep(pause)
+    out.append(run_probe("edgar_company_tickers_mf_UNVERIFIED", SEC_TICKERS_MF, headers, summarize_mf_tickers, opener=opener))
+    sleep(pause)
+    found = (rec.get("summary") or {}).get("found", {})
+    first_document = None
+    for sym in EDGAR_STOCKS:
+        if sym not in found:
+            out.append({"name": f"edgar_submissions_{sym}", "skipped": f"{sym} is not in company_tickers.json"})
+            continue
+        url = f"https://data.sec.gov/submissions/CIK{int(found[sym]['cik']):010d}.json"
+        r = run_probe(f"edgar_submissions_{sym}", url, headers, summarize_submissions, opener=opener)
+        out.append(r)
         sleep(pause)
+        if first_document is None and r.get("summary"):
+            for f in r["summary"]["latest_filings"]:
+                if f.get("primary_document") and f.get("accession"):
+                    first_document = (found[sym]["cik"], f)
+                    break
+    if first_document:
+        cik, f = first_document
+        url = filing_document_url(cik, f["accession"], f["primary_document"])
+        # UNVERIFIED: does the constructed address serve the document? Only the first kilobyte is asked for.
+        out.append(run_probe("edgar_filing_document_check_UNVERIFIED", url, {"User-Agent": ua, "Range": "bytes=0-1023"},
+                             summarize_generic, opener=opener))
+    else:
+        out.append({"name": "edgar_filing_document_check_UNVERIFIED", "skipped": "no filing with a primary document was found"})
     return out
 
 

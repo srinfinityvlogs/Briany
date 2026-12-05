@@ -203,7 +203,7 @@ def test_edgar_sends_a_single_line_user_agent():
         return FakeResp(200, {}, b"{}")
 
     us.edgar_probes({"SEC_USER_AGENT": MULTILINE_SECRET}, opener=opener, sleep=lambda s: None)
-    assert seen == ["Jane Roe jane.roe@example.org"] * 2
+    assert seen == ["Jane Roe jane.roe@example.org"] * 2          # the ticker list and the funds list; no ticker found, so no more
 
 
 def test_bars_summary_keeps_closes_only_for_short_series():
@@ -249,3 +249,125 @@ def test_assets_summary_counts_exchanges_and_samples():
     assert s["by_exchange"] == {"NASDAQ": 2, "ARCA": 1, "NYSE": 1}
     assert sorted(s["samples"]) == ["AAPL", "NVDA", "SPY"]
     assert s["samples"]["AAPL"]["name"] == "Apple Inc. Common Stock"
+
+
+# --- step 27a: what the first US release needs to know before it is built ---------------------------
+
+def test_news_summary_counts_sources_multi_symbol_items_empty_summaries_and_content_size():
+    obj = {"news": [
+        {"created_at": "t1", "source": "a", "headline": "h", "summary": "s", "content": "x" * 100, "symbols": ["AAPL"]},
+        {"created_at": "t2", "source": "a", "headline": "h", "summary": "", "content": "y" * 300, "symbols": ["AAPL", "MSFT"]},
+        {"created_at": "t3", "source": "b", "headline": "h", "summary": "s", "symbols": []}], "next_page_token": "p"}
+    s = us.summarize_alpaca_news(obj)
+    assert s["sources"] == {"a": 2, "b": 1} and s["multi_symbol_items"] == 1 and s["empty_summary"] == 1
+    assert s["avg_content_chars"] == round((100 + 300 + 0) / 3) == 133 and s["has_next_page"] is True
+    assert us.summarize_alpaca_news({"news": []})["avg_content_chars"] == 0
+
+
+SUBMISSIONS = {"name": "Synthetic Inc.", "cik": "0000001001", "tickers": ["SYN"], "exchanges": ["Nasdaq"], "filings": {"recent": {
+    "form": ["4", "8-K", "10-Q"], "filingDate": ["2026-11-20", "2026-11-18", "2026-10-31"],
+    "accessionNumber": ["0001001001-26-000009", "0001001001-26-000007", "0001001001-26-000003"],
+    "reportDate": ["", "2026-11-17", "2026-09-30"], "items": ["", "2.02,9.01", ""],
+    "primaryDocument": ["x.xml", "syn-8k.htm", "syn-10q.htm"], "primaryDocDescription": ["", "8-K", "10-Q"]}}}
+
+
+def test_submissions_summary_keeps_items_report_date_and_document_name():
+    s = us.summarize_submissions(SUBMISSIONS)
+    assert s["cik"] == "0000001001" and s["tickers"] == ["SYN"] and s["exchanges"] == ["Nasdaq"] and s["recent_rows"] == 3
+    assert s["latest_filings"] == [
+        {"form": "8-K", "filing_date": "2026-11-18", "accession": "0001001001-26-000007", "report_date": "2026-11-17",
+         "items": "2.02,9.01", "primary_document": "syn-8k.htm", "description": "8-K"},
+        {"form": "10-Q", "filing_date": "2026-10-31", "accession": "0001001001-26-000003", "report_date": "2026-09-30",
+         "items": "", "primary_document": "syn-10q.htm", "description": "10-Q"}]
+    assert "primaryDocument" in s["recent_keys"]
+    assert us.summarize_submissions({"filings": {"recent": {"form": ["8-K"]}}})["latest_filings"][0]["items"] is None   # absent column
+
+
+def test_the_filing_document_address_drops_the_hyphens_and_the_leading_zeros():
+    assert us.filing_document_url("0000001001", "0001001001-26-000007", "syn-8k.htm") == \
+        "https://www.sec.gov/Archives/edgar/data/1001/000100100126000007/syn-8k.htm"
+    assert us.filing_document_url(1001, "0001001001-26-000007", "a.htm").startswith("https://www.sec.gov/Archives/edgar/data/1001/")
+
+
+def test_the_ticker_lookup_names_what_is_found_and_what_is_missing():
+    obj = {"0": {"cik_str": 1001, "ticker": "AAPL", "title": "A"}, "1": {"cik_str": 1002, "ticker": "MSFT", "title": "M"}}
+    assert us.summarize_ticker_lookup(obj, ("AAPL", "SPY")) == {"found": {"AAPL": {"cik": 1001, "title": "A"}}, "missing": ["SPY"]}
+    assert us.summarize_ticker_lookup(None, ("AAPL",)) == {"found": {}, "missing": ["AAPL"]}
+
+
+def test_the_funds_list_summary_finds_the_etfs_by_symbol():
+    obj = {"fields": ["cik", "seriesId", "classId", "symbol"], "data": [[1, "S1", "C1", "SPY"], [2, "S2", "C2", "ZZZ"]]}
+    s = us.summarize_mf_tickers(obj)
+    assert s["rows"] == 2 and s["found"] == {"SPY": {"cik": 1, "seriesId": "S1", "classId": "C1", "symbol": "SPY"}}
+    assert s["missing"] == ["QQQ", "DIA", "IWM"]
+    assert us.summarize_mf_tickers({"fields": ["a"], "data": [[1]]})["found"] == {}          # no symbol column
+
+
+class EdgarFake:
+    """Answers EDGAR's addresses with synthetic JSON; records (url, headers) of every request."""
+
+    def __init__(self, tickers, submissions=SUBMISSIONS):
+        self.tickers, self.submissions, self.log = tickers, submissions, []
+
+    def __call__(self, req, timeout=None):
+        self.log.append((req.full_url, {k.lower(): v for k, v in req.header_items()}))
+        u = req.full_url
+        if u == us.SEC_TICKERS:
+            return FakeResp(200, {}, json.dumps(self.tickers).encode())
+        if u == us.SEC_TICKERS_MF:
+            return FakeResp(200, {}, json.dumps({"fields": ["cik", "seriesId", "classId", "symbol"], "data": []}).encode())
+        if u.startswith("https://data.sec.gov/submissions/"):
+            return FakeResp(200, {}, json.dumps(self.submissions).encode())
+        return FakeResp(206, {"Content-Type": "text/html"}, b"<html>" + b"x" * 40)
+
+
+TICKERS = {str(i): {"cik_str": 1000 + i, "ticker": s, "title": s + " Inc."} for i, s in enumerate(us.EDGAR_STOCKS, start=1)}
+
+
+def test_edgar_probes_look_up_each_stock_and_check_one_filing_document():
+    fake = EdgarFake(TICKERS)
+    out = us.edgar_probes({"SEC_USER_AGENT": "Jane Roe\njane.roe@example.org"}, opener=fake, sleep=lambda s: None)
+    urls = [u for u, _ in fake.log]
+    assert urls[:2] == [us.SEC_TICKERS, us.SEC_TICKERS_MF]
+    assert urls[2:7] == [f"https://data.sec.gov/submissions/CIK{1000 + i:010d}.json" for i in range(1, 6)]
+    assert urls[7] == "https://www.sec.gov/Archives/edgar/data/1001/000100100126000007/syn-8k.htm"      # CIK of the first stock, AAPL
+    assert all(h["user-agent"] == "Jane Roe jane.roe@example.org" for _, h in fake.log) and fake.log[7][1]["range"] == "bytes=0-1023"
+    assert [r["name"] for r in out] == ["edgar_company_tickers", "edgar_company_tickers_mf_UNVERIFIED"] + \
+        [f"edgar_submissions_{s}" for s in us.EDGAR_STOCKS] + ["edgar_filing_document_check_UNVERIFIED"]
+    tickers = out[0]["summary"]
+    assert sorted(tickers["found"]) == sorted(us.EDGAR_STOCKS) and tickers["missing"] == list(us.EDGAR_ETFS)
+    check = out[-1]
+    assert check["status"] == 206 and check["body_snippet"].startswith("<html>")
+
+
+def test_a_stock_missing_from_the_ticker_file_is_recorded_not_fatal():
+    tickers = {k: v for k, v in TICKERS.items() if v["ticker"] != "KO"}
+    fake = EdgarFake(tickers)
+    out = us.edgar_probes({"SEC_USER_AGENT": "Jane Roe"}, opener=fake, sleep=lambda s: None)
+    ko = [r for r in out if r["name"] == "edgar_submissions_KO"][0]
+    assert ko == {"name": "edgar_submissions_KO", "skipped": "KO is not in company_tickers.json"}
+    assert len(fake.log) == 2 + 4 + 1
+
+
+def test_without_any_filing_document_the_check_is_skipped():
+    bare = {"name": "X", "cik": "1", "filings": {"recent": {"form": ["8-K"], "filingDate": ["2026-11-18"],
+                                                              "accessionNumber": ["0001001001-26-000007"]}}}
+    out = us.edgar_probes({"SEC_USER_AGENT": "Jane Roe"}, opener=EdgarFake(TICKERS, bare), sleep=lambda s: None)
+    assert out[-1] == {"name": "edgar_filing_document_check_UNVERIFIED", "skipped": "no filing with a primary document was found"}
+
+
+def test_the_alpaca_plan_asks_for_news_for_every_symbol_and_for_the_last_seven_days():
+    urls = []
+
+    def opener(req, timeout=None):
+        urls.append(req.full_url)
+        return FakeResp(200, {}, b"{}")
+
+    out = us.alpaca_probes({"ALPACA_KEY_ID": "k", "ALPACA_SECRET_KEY": "s"}, datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc),
+                           opener=opener, sleep=lambda s: None)
+    names = [r["name"] for r in out]
+    expected = {"alpaca_news_aapl_limit50_UNVERIFIED"} | {f"alpaca_news_{s}_limit50_UNVERIFIED" for s in us.ALPACA_SYMBOLS if s != "AAPL"}
+    assert expected <= set(names) and len(expected) == 9              # AAPL's probe has existed since the first capture
+    assert sum(1 for n in names if n.startswith("alpaca_news_") and n.endswith("limit50_UNVERIFIED")) == 9
+    week = [u for u in urls if "start=2026-11-28T09%3A00%3A00Z" in u]
+    assert len(week) == 1 and "symbols=AAPL" in week[0] and "sort=desc" in week[0]
