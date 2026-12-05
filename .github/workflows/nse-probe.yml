@@ -1,0 +1,24 @@
+name: nse-probe
+
+# Manual only. Sends about 20 public GET requests to nseindia.com and saves what came back (no secrets involved).
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Probe NSE
+        run: python -m briany.nse_probe --out nse-probe.json
+      - name: Save the result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nse-probe
+          path: nse-probe.json
+          if-no-files-found: warn
