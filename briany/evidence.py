@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date as Date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from briany.marketdata import (JUMP_PCT, LISTING_LOOKBACK, MAX_GAP_DAYS, MIN_JUMP_PRICE, daily_move, dividends_in, load_blockers,
+from briany.marketdata import (ACTIONS_FRESH_DAYS, JUMP_PCT, LISTING_LOOKBACK, MAX_GAP_DAYS, MIN_JUMP_PRICE, daily_move, dividends_in, load_blockers,
                                period_return, period_start)
 from briany.news import first_token_is_unique
 from briany.indexfile import find_row
@@ -262,6 +262,18 @@ today'), not a stock-style move, return or filings list.", "missing"),))
                         "newer data may exist.", "limit")]
         return []
 
+    def _actions_gap(self, today):
+        """A caveat when the corporate-actions copy is older than ACTIONS_FRESH_DAYS (it is still used up to ACTIONS_MAX_AGE_DAYS):
+        an action announced since the last refresh is not in it, and a move or return could then partly be an adjustment."""
+        meta = self.store.get_actions_meta()
+        if not meta:
+            return []
+        age = (Date.fromisoformat(today) - Date.fromisoformat(meta["updated"])).days
+        if age <= ACTIONS_FRESH_DAYS:
+            return []
+        return [Gap("actions_aging", f"Corporate actions were last refreshed on {human_date(meta['updated'])} ({age} days ago); a split, "
+                    "bonus or similar action announced since then may be missing, so a large move could partly be an adjustment.", "limit")]
+
     def market_breadth(self, day):
         """Context built from the stored day itself: median change across listed stocks. Not an index."""
         changes = []
@@ -298,7 +310,7 @@ today'), not a stock-style move, return or filings list.", "missing"),))
                  Fact("Reference price (NSE's previous-close field)" if move.status == "possible_listing" else
                       "Previous close" + (" (unadjusted)" if move.status == "blocked_by_corporate_action" else ""),
                       money(move.prev_close), move.prev_close, PRICE_SOURCE, None if move.status == "possible_listing" else prior or None)]
-        gaps = self._stale_gap(day) if on is None else []
+        gaps = (self._stale_gap(day) if on is None else []) + self._actions_gap(today)
         if move.status not in ("blocked_by_corporate_action", "possible_listing"):
             facts.append(Fact("Change from previous close", pct_text(move.pct), move.pct, PRICE_SOURCE, day))
         if move.status == "possible_listing":
@@ -431,6 +443,7 @@ today'), not a stock-style move, return or filings list.", "missing"),))
                                   amount, "NSE corporate actions", d))
             gaps = [Gap("price_return_only", "This is a price return; it excludes dividends.", "info")]
             gaps += self._stale_gap(r.end_date) if end == self.store.latest_day() else []
+            gaps += self._actions_gap(today)
             return Packet("return", "ok", sym, self._name(inst), self._stamp(), tuple(facts), (), (), tuple(gaps), True)
         if r.status == "blocked_by_corporate_action":
             facts = [Fact("Corporate action in this period", a.purpose, None, "NSE corporate actions", a.ex_date)
@@ -894,6 +907,7 @@ today'), not a stock-style move, return or filings list.", "missing"),))
                 if a.ex_date >= today:
                     factors.append(Factor("corporate_action", a.ex_date, f"upcoming, ex-date {human_date(a.ex_date)}",
                                           a.subject, "NSE corporate actions"))
+            gaps += self._actions_gap(today)
         else:
             gaps.append(Gap("actions_unavailable", "Corporate actions have not been loaded.", "missing"))
         try:

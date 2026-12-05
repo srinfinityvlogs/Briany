@@ -71,8 +71,10 @@ def test_missing_or_stale_copy_is_never_treated_as_no_actions(store):
     blockers, status = load_blockers(store, "AAA", "2026-11-08")
     assert blockers == [] and status.startswith("actions_unavailable") and "never been loaded" in status
     store.set_actions(ACTIONS, META)                                       # updated 2026-11-06
-    assert load_blockers(store, "AAA", "2026-11-09")[1] == "ok"            # age 3: allowed
-    stale = load_blockers(store, "AAA", "2026-11-10")[1]                   # age 4: refuse
+    assert load_blockers(store, "AAA", "2026-11-09")[1] == "ok"            # age 3: used without a word
+    assert load_blockers(store, "AAA", "2026-11-10")[1] == "ok"            # age 4: used, and the answer carries a caveat line
+    assert load_blockers(store, "AAA", "2026-11-16")[1] == "ok"            # age 10: the last day it is used
+    stale = load_blockers(store, "AAA", "2026-11-17")[1]                   # age 11: refuse
     assert stale.startswith("actions_unavailable") and "2026-11-06" in stale
 
 

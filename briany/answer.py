@@ -40,6 +40,7 @@ REQUIRED_PHRASES = {
     "price_return_only": "excludes dividends",
     "next_results_not_announced": "no upcoming results meeting",
     "actions_unavailable": "could not be verified",
+    "actions_aging": "may be missing",
     "index_file_unavailable": "could not be fetched",
     "index_change_missing": "no change figure",
 }

@@ -147,8 +147,8 @@ def test_missing_flows_are_noted_but_do_not_block_the_answer():
 def test_missing_or_stale_corporate_actions_refuse_the_number():
     p = assembler(build_store(meta=None)).why_moved("acme")
     assert p.status == "refused" and p.facts == () and p.gaps[0].code == "actions_unavailable"
-    stale = assembler(build_store(meta={**META, "updated": "2026-11-01"})).why_moved("acme")
-    assert stale.status == "refused" and "2026-11-01" in stale.gaps[0].text
+    stale = assembler(build_store(meta={**META, "updated": "2026-10-30"})).why_moved("acme")        # 11 days before NOW: too old
+    assert stale.status == "refused" and "2026-10-30" in stale.gaps[0].text
 
 
 def test_ex_date_of_a_bonus_withholds_the_percentage():

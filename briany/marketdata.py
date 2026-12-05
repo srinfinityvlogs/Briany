@@ -225,12 +225,15 @@ def period_return(store, symbol: str, end: str, start_target: str, actions=(), j
     return ReturnResult("ok", symbol, _pct(e.close, s.close), start_day, s.close, end_day, e.close)
 
 
-ACTIONS_MAX_AGE_DAYS = 3      # older than this and every price-move and return answer is refused (see load_blockers)
+ACTIONS_FRESH_DAYS = 3        # a corporate-actions copy up to this old is used without a word
+ACTIONS_MAX_AGE_DAYS = 10     # older than this and every price-move and return answer is refused (see load_blockers)
+#                               in between (4 to 10 days) the answer is given with a line saying when actions were last refreshed
 
 
 def load_blockers(store, symbol: str, today: str, max_age_days: int = ACTIONS_MAX_AGE_DAYS):
     """(blocking corporate actions for symbol, status). status is 'ok' or 'actions_unavailable: ...'.
-    A missing or stale copy is NEVER treated as 'no corporate actions'; callers must refuse to answer."""
+    A missing or too old copy (more than max_age_days) is NEVER treated as 'no corporate actions'; callers must refuse to answer.
+    A copy between ACTIONS_FRESH_DAYS and max_age_days is used, and the caller adds a caveat line (Assembler._actions_gap)."""
     meta = store.get_actions_meta()
     if not meta:
         return [], "actions_unavailable: corporate actions have never been loaded"

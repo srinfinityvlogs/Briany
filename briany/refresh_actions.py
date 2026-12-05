@@ -10,12 +10,12 @@ from __future__ import annotations
 import time
 from datetime import date, timedelta
 
-from briany.marketdata import ACTIONS_MAX_AGE_DAYS
+from briany.marketdata import ACTIONS_FRESH_DAYS, ACTIONS_MAX_AGE_DAYS
 from briany.nse import NseError
 
 MIN_RECORDS = 500
 RETRY_WAITS = (30, 90)                      # seconds to wait before asking again after NSE refuses (403) or sends a block page
-RED_AFTER_DAYS = ACTIONS_MAX_AGE_DAYS - 1   # the run goes red when the kept copy is this old: one day before answers are refused
+RED_AFTER_DAYS = ACTIONS_FRESH_DAYS - 1     # the run goes red when the kept copy is this old: one day before answers start to carry a warning
 
 
 def refresh_actions(store, nse, today: str, back_days: int = 400, ahead_days: int = 60,
@@ -53,8 +53,8 @@ def refresh_job(store, nse, today: str, sleep=time.sleep, waits=None, log=print,
     so it waits and asks again (waits, default RETRY_WAITS); a 5xx or a network error was already retried inside NseClient, and
     a result that is too small is a data problem, not a block, so neither is retried here.
     A failure never touches the stored copy. The run is red only when that copy is RED_AFTER_DAYS old (or missing): until the copy is
-    older than ACTIONS_MAX_AGE_DAYS the bot still answers price questions, and the next scheduled run tries again. A red run is
-    therefore a warning one day ahead, not a message about one refused request."""
+    older than ACTIONS_FRESH_DAYS the bot answers price questions without a word, and the next scheduled run tries again. A red run is
+    therefore a warning one day ahead of the first caveat line in answers, not a message about one refused request."""
     waits = RETRY_WAITS if waits is None else waits
     min_records = MIN_RECORDS if min_records is None else min_records
     error, blocked = None, False
@@ -75,8 +75,8 @@ def refresh_job(store, nse, today: str, sleep=time.sleep, waits=None, log=print,
         return 1
     age = (date.fromisoformat(today) - date.fromisoformat(meta["updated"])).days
     if age >= RED_AFTER_DAYS:
-        log(f"ERROR the stored copy is from {meta['updated']} ({_days(age)} old). After {_days(ACTIONS_MAX_AGE_DAYS)} the bot refuses "
-            "every price-move and return answer.")
+        log(f"ERROR the stored copy is from {meta['updated']} ({_days(age)} old). Beyond {_days(ACTIONS_FRESH_DAYS)} every price-move and "
+            f"return answer carries a warning that an action may be missing; beyond {_days(ACTIONS_MAX_AGE_DAYS)} the bot refuses them.")
         return 1
     log(f"WARN the stored copy from {meta['updated']} ({_days(age)} old) is still good; the next scheduled run will try again.")
     return 0

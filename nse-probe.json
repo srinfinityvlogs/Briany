@@ -1,0 +1,253 @@
+{
+  "tool": "nse-probe",
+  "captured_at_ist": "2026-12-05T09:10:00+05:30",
+  "where": "local",
+  "python": "3.15.1",
+  "rows": [
+    {
+      "variant": "control",
+      "step": "archive_file",
+      "status": 200,
+      "content_type": "text/csv",
+      "bytes": 186564,
+      "json": false,
+      "shape": "",
+      "head": "SYMBOL,NAME OF COMPANY, SERIES, DATE OF LISTING, PAID UP VALUE, MARKET LOT, ISIN NUMBER, FACE VALUE 20MICRONS,20 Microns Limited,EQ,06-OCT-2008,5,1,INE144J01027",
+      "cookies": [],
+      "ms": 198,
+      "error": null
+    },
+    {
+      "variant": "current",
+      "step": "corporate_actions",
+      "status": 200,
+      "content_type": "application/json",
+      "bytes": 2998,
+      "json": true,
+      "shape": "list[10]",
+      "head": "",
+      "cookies": [],
+      "ms": 858,
+      "error": null
+    },
+    {
+      "variant": "current",
+      "step": "fii_dii",
+      "status": 200,
+      "content_type": "application/json",
+      "bytes": 216,
+      "json": true,
+      "shape": "list[2]",
+      "head": "",
+      "cookies": [],
+      "ms": 153,
+      "error": null
+    },
+    {
+      "variant": "current",
+      "step": "large_deals",
+      "status": 200,
+      "content_type": "application/json",
+      "bytes": 44573,
+      "json": true,
+      "shape": "dict[7]",
+      "head": "",
+      "cookies": [],
+      "ms": 181,
+      "error": null
+    },
+    {
+      "variant": "current",
+      "step": "announcements",
+      "status": 200,
+      "content_type": "application/json",
+      "bytes": 3032,
+      "json": true,
+      "shape": "list[2]",
+      "head": "",
+      "cookies": [],
+      "ms": 208,
+      "error": null
+    },
+    {
+      "variant": "site-cookies",
+      "step": "home_page",
+      "status": 403,
+      "content_type": "text/html",
+      "bytes": 368,
+      "json": false,
+      "shape": "",
+      "head": "<HTML><HEAD> <TITLE>Access Denied</TITLE> </HEAD><BODY> <H1>Access Denied</H1> You don't have permission to access \"http&#58;&#47;&#47;www&#46;nseindia&#46;com&",
+      "cookies": [],
+      "ms": 82,
+      "error": null
+    },
+    {
+      "variant": "site-cookies",
+      "step": "corporate_actions",
+      "status": 200,
+      "content_type": "application/json",
+      "bytes": 2998,
+      "json": true,
+      "shape": "list[10]",
+      "head": "",
+      "cookies": [
+        "_abck",
+        "bm_sz"
+      ],
+      "ms": 155,
+      "error": null
+    },
+    {
+      "variant": "site-cookies",
+      "step": "fii_dii",
+      "status": 200,
+      "content_type": "application/json",
+      "bytes": 216,
+      "json": true,
+      "shape": "list[2]",
+      "head": "",
+      "cookies": [
+        "_abck",
+        "bm_sz"
+      ],
+      "ms": 156,
+      "error": null
+    },
+    {
+      "variant": "site-cookies",
+      "step": "large_deals",
+      "status": 200,
+      "content_type": "application/json",
+      "bytes": 44573,
+      "json": true,
+      "shape": "dict[7]",
+      "head": "",
+      "cookies": [
+        "_abck",
+        "bm_sz"
+      ],
+      "ms": 158,
+      "error": null
+    },
+    {
+      "variant": "site-cookies",
+      "step": "announcements",
+      "status": 200,
+      "content_type": "application/json",
+      "bytes": 3032,
+      "json": true,
+      "shape": "list[2]",
+      "head": "",
+      "cookies": [
+        "_abck",
+        "bm_sz"
+      ],
+      "ms": 169,
+      "error": null
+    },
+    {
+      "variant": "site-cookies+page",
+      "step": "home_page",
+      "status": 403,
+      "content_type": "text/html",
+      "bytes": 368,
+      "json": false,
+      "shape": "",
+      "head": "<HTML><HEAD> <TITLE>Access Denied</TITLE> </HEAD><BODY> <H1>Access Denied</H1> You don't have permission to access \"http&#58;&#47;&#47;www&#46;nseindia&#46;com&",
+      "cookies": [],
+      "ms": 97,
+      "error": null
+    },
+    {
+      "variant": "site-cookies+page",
+      "step": "filings_page",
+      "status": 200,
+      "content_type": "text/html",
+      "bytes": 369202,
+      "json": false,
+      "shape": "",
+      "head": "<!DOCTYPE html> <html lang=\"en\"> <head> <meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\" /> <meta http-equiv=\"X-UA-Compatible\" content=\"IE=edg",
+      "cookies": [
+        "AKA_A2",
+        "_abck",
+        "bm_sz",
+        "nsit"
+      ],
+      "ms": 352,
+      "error": null
+    },
+    {
+      "variant": "site-cookies+page",
+      "step": "corporate_actions",
+      "status": 200,
+      "content_type": "application/json",
+      "bytes": 2998,
+      "json": true,
+      "shape": "list[10]",
+      "head": "",
+      "cookies": [
+        "AKA_A2",
+        "_abck",
+        "bm_sz",
+        "nsit"
+      ],
+      "ms": 159,
+      "error": null
+    },
+    {
+      "variant": "site-cookies+page",
+      "step": "fii_dii",
+      "status": 200,
+      "content_type": "application/json",
+      "bytes": 216,
+      "json": true,
+      "shape": "list[2]",
+      "head": "",
+      "cookies": [
+        "AKA_A2",
+        "_abck",
+        "bm_sz",
+        "nsit"
+      ],
+      "ms": 176,
+      "error": null
+    },
+    {
+      "variant": "site-cookies+page",
+      "step": "large_deals",
+      "status": 200,
+      "content_type": "application/json",
+      "bytes": 44573,
+      "json": true,
+      "shape": "dict[7]",
+      "head": "",
+      "cookies": [
+        "AKA_A2",
+        "_abck",
+        "bm_sz",
+        "nsit"
+      ],
+      "ms": 184,
+      "error": null
+    },
+    {
+      "variant": "site-cookies+page",
+      "step": "announcements",
+      "status": 200,
+      "content_type": "application/json",
+      "bytes": 3032,
+      "json": true,
+      "shape": "list[2]",
+      "head": "",
+      "cookies": [
+        "AKA_A2",
+        "_abck",
+        "bm_sz",
+        "nsit"
+      ],
+      "ms": 165,
+      "error": null
+    }
+  ]
+}
