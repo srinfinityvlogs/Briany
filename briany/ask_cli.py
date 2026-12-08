@@ -52,7 +52,8 @@ def build_bot():
     _names_day, names = store.get_names()
     asm = Assembler(store, NseClient(min_interval=settings.nse_min_interval_seconds), NewsClient(), resolver, names=names,
                     index=IndexClient())
-    return Bot(asm, Chain(providers), resolver)
+    from briany.us_evidence import UsAssembler
+    return Bot(asm, Chain(providers), resolver, us=UsAssembler(store))
 
 
 def show(question, ans):

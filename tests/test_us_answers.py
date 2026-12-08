@@ -363,6 +363,23 @@ def test_the_footer_names_sources_links_the_close_and_when_the_data_was_stored()
     assert plain[-1] == "Information only, not investment advice."
 
 
+def test_an_index_answer_does_not_claim_split_adjusted_consolidated_closes():
+    for p in (asm().index_level("^GSPC"), asm().period_return("^VIX", "1m")):
+        last = us_footer(p, ASOF).splitlines()[-2]
+        assert last.startswith("US end-of-day index levels for 4 Dec 2026 (US Eastern time), refreshed 6 Dec 2026, 00:14 IST.") and last.endswith("Not live quotes.")
+        assert "Consolidated" not in us_footer(p, ASOF) and us_footer(p, ASOF).startswith("Sources: Yahoo Finance index data (unofficial).")
+    assert "Consolidated closes adjusted for splits" in us_footer(asm().compare_returns(["NVDA", "^GSPC"], "1m"), ASOF)       # a mix keeps the stock wording
+    assert us_footer(asm().index_level("^GSPC"), "").splitlines()[-2] == "US end-of-day index levels for 4 Dec 2026 (US Eastern time). Not live quotes."
+
+
+def test_a_filing_link_says_the_form_and_the_day_not_a_cut_off_title():
+    p = asm().move("NVDA")
+    plain = us_footer(p, ASOF).splitlines()
+    assert "- 8-K (current report), filed 4 Dec 2026: https://www.sec.gov/Archives/edgar/data/1045810/000104581026000099/nvda-8k.htm" in plain
+    html = us_footer(p, ASOF, html_links=True)
+    assert '>8-K (current report), filed 4 Dec 2026</a>' in html
+
+
 def test_the_html_footer_escapes_titles_and_urls():
     news = {"NVDA": [["2026-12-04T15:00:00Z", "Profit <up> & \"more\"", "https://x.test/a?b=1&c=2", "fiscal.ai", "1"]]}
     p = UsAssembler(us_store(news=news, filings={}), now=lambda: NOW).move("NVDA")

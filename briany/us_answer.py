@@ -120,6 +120,11 @@ def _ist(iso: str) -> str:
     return f"{t.day} {MONTHS[t.month - 1]} {t.year}, {t:%H:%M} IST"
 
 
+def _link_label(f) -> str:
+    """What a link says: a headline, or a filing's form and day (its long title is in the answer itself)."""
+    return f"{f.title.split(':')[0]}, {f.timing}" if f.kind == "filing" else f.title[:60]
+
+
 def us_footer(p, refreshed_iso: str, html_links: bool = False) -> str:
     """Sources, links and the as-of line. `refreshed_iso` is when the prices were last stored (the Alpaca meta's asof)."""
     if p.status != "ok":
@@ -133,13 +138,17 @@ def us_footer(p, refreshed_iso: str, html_links: bool = False) -> str:
     links = [f for f in p.factors if f.url][:MAX_LINKS]
     if links:
         if html_links:
-            lines.append("Links: " + " | ".join(f'<a href="{html.escape(f.url, quote=True)}">{html.escape(f.title[:60])}</a>' for f in links))
+            lines.append("Links: " + " | ".join(f'<a href="{html.escape(f.url, quote=True)}">{html.escape(_link_label(f))}</a>' for f in links))
         else:
-            lines += ["Links:"] + [f"- {f.title[:60]}: {f.url}" for f in links]
+            lines += ["Links:"] + [f"- {_link_label(f)}: {f.url}" for f in links]
     if p.kind == "us_filings":
         lines.append(f"SEC filings as stored on {human_date(p.as_of)}; US prices are not part of this answer.")
     else:
-        lines.append(f"US end-of-day data for {human_date(p.as_of)} (US Eastern time), refreshed {_ist(refreshed_iso)}. Consolidated closes "
-                     "adjusted for splits, not live quotes.")
+        stored = f", refreshed {_ist(refreshed_iso)}" if refreshed_iso else ""
+        if p.facts and all(f.source == "Yahoo Finance index data (unofficial)" for f in p.facts):          # an index-only answer
+            lines.append(f"US end-of-day index levels for {human_date(p.as_of)} (US Eastern time){stored}. Not live quotes.")
+        else:
+            lines.append(f"US end-of-day data for {human_date(p.as_of)} (US Eastern time){stored}. Consolidated closes adjusted for splits, "
+                         "not live quotes.")
     lines.append(DISCLAIMER)
     return "\n".join(lines)

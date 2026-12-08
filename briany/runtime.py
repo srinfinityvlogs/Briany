@@ -40,7 +40,8 @@ def _core(env=None, client=None):
     cache = RedisCache(client)
     assembler = Assembler(store, NseClient(cache=cache, min_interval=settings.nse_min_interval_seconds),
                           NewsClient(cache=cache), resolver, names=names, index=IndexClient(cache=cache))
-    bot = Bot(assembler, Chain(providers), resolver)
+    from briany.us_evidence import UsAssembler
+    bot = Bot(assembler, Chain(providers), resolver, us=UsAssembler(store))
     state = State(client, context_ttl=settings.context_ttl_seconds, per_minute=settings.rate_limit_per_minute,
                   per_day=settings.rate_limit_per_day)
     return settings, bot, state

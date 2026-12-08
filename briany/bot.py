@@ -17,6 +17,8 @@ from briany.answer import (SUMMARY_SYSTEM, build_footer, compose_move, fallback_
 from briany.evidence import IST, Packet
 from briany.llm import LlmError
 from briany.router import Context, Route, Routed, find_companies, find_indices, route_question
+from briany.us_answer import render_us, us_footer, us_premise_note
+from briany.us_router import US_TOOLS, us_route
 
 WRITER_KINDS = ("move",)          # packet kinds whose wording the model may rephrase (all others are code-built)
 
@@ -27,7 +29,9 @@ HELP = ("I answer questions about one NSE-listed stock or ETF at a time:\n"
         "- Index: 'Nifty 50 close today', 'Bank Nifty on 3 Nov' or 'Nifty IT 3 month return' (NSE indices)\n"
         "- Flows and deals: 'FII DII today', 'FII flows last month', 'bulk deals in TCS', 'block deals today'\n"
         "- Compare two: 'compare TCS and Infosys over 1 year' (stocks or indices, one period)\n"
-        "Prices are NSE end-of-day closes, not live quotes. Information only, not investment advice.")
+        "- US markets, in dollars: 'why did NVDA fall?', 'Apple 1 month return', 'compare AAPL and MSFT over 1 year', 'S&P 500 close', "
+        "'Microsoft filings' (SPY, QQQ, DIA, IWM, Apple, Microsoft, Nvidia, JPMorgan, Coca-Cola and the S&P 500, Nasdaq, Dow and VIX)\n"
+        "Prices are end-of-day closes, not live quotes. Information only, not investment advice.")
 UNSUPPORTED = {
     "comparison": "I can compare two stocks, ETFs or NSE indices over a period, for example 'compare TCS and Infosys over "
                   "1 year'. I can't compare more than two, or compare other things such as a single day's moves.",
@@ -44,6 +48,10 @@ UNSUPPORTED = {
                          "such as the Sensex are not covered.",
     "period": "I can give 1 week, 1 month, 3 months, 6 months, 1 year or year-to-date returns.",
     "company_not_found": "I couldn't tell which company you mean. Please give the company name or NSE symbol.",
+    "mixed_markets": "I can answer about US instruments or about NSE ones, but not both in one question: the prices are in different \
+currencies and the markets keep different calendars. Ask about each on its own.",
+    "us_dividends": "I don't have dividend or ex-dividend dates for US instruments, and the US prices I show are not adjusted for \
+dividends. I can show a day's move, a price return, a comparison, an index close or the latest SEC filings.",
     "other": "I can answer questions about one NSE-listed stock: why it moved, its return over a period, or its "
              "latest filings and results dates. For an NSE index I can give its close on a day.",
 }
@@ -88,9 +96,35 @@ class Answer:
 
 
 class Bot:
-    def __init__(self, assembler, chain, resolver, now=None):
-        self.asm, self.chain, self.resolver = assembler, chain, resolver
+    def __init__(self, assembler, chain, resolver, now=None, us=None):
+        self.asm, self.chain, self.resolver, self.us = assembler, chain, resolver, us     # us: a UsAssembler; None keeps the bot NSE-only
         self._now = now or (lambda: datetime.now(IST))
+
+    def _us_packet(self, route: Route) -> Packet:
+        a, us = route.args, self.us
+        if route.tool == "us_move":
+            return us.move(a["symbol"], on=a.get("date"))
+        if route.tool == "us_index":
+            return us.index_level(a["symbol"], on=a.get("date"))
+        if route.tool == "us_return":
+            return us.period_return(a["symbol"], label=a["period"])
+        if route.tool == "us_compare":
+            return us.compare_returns(a["symbols"], label=a["period"])
+        return us.filings(a["symbol"])
+
+    def _us_answer(self, question: str, route: Route, routed: Routed, context: Context) -> Answer:
+        """A US answer is built by code from the packet (no model writes any of it); the company becomes the follow-up context."""
+        packet = self._us_packet(route)
+        text = render_us(packet)
+        notes = us_premise_note(question, packet)
+        if notes:
+            first, _, rest = text.partition("\n")
+            text = "\n".join([first, *notes] + ([rest] if rest else []))
+        refreshed = (self.us.store.get_us_meta("alpaca") or {}).get("asof", "")
+        footer, footer_html = us_footer(packet, refreshed), us_footer(packet, refreshed, html_links=True)
+        ctx = (Context(packet.symbol, packet.name, market="us")
+               if packet.status == "ok" and packet.kind != "us_compare" else context)
+        return Answer(text + "\n\n" + footer, packet.kind, route, packet, "code", (), ctx, routed, (), body=text, footer_html=footer_html)
 
     def _packet(self, route: Route) -> Packet:
         a = route.args
@@ -191,7 +225,8 @@ class Bot:
                 route, question = reply                # 'yes' or a symbol: the waiting question, now with its company
                 routed = Routed(route)
             else:
-                routed = route_question(question, self.chain, self.resolver, today, context)
+                us_found = us_route(question, self.resolver, today, context) if self.us is not None else None
+                routed = Routed(us_found) if us_found else route_question(question, self.chain, self.resolver, today, context)
                 route = routed.route
             context = replace(context, pending="")     # whatever happens next, the old question no longer waits
             if route.tool == "smalltalk":
@@ -202,6 +237,8 @@ class Bot:
                 if reason == "market_data" and not find_indices(question) and find_companies(question, self.resolver):
                     text = STOCK_PRICE                 # a named stock, not a market-wide figure: say what can be asked about it
                 return Answer(text, "fixed", route, None, "fixed", (), context, routed)
+            if route.tool in US_TOOLS:
+                return self._us_answer(question, route, routed, context)
             packet = self._packet(route)
             text, writer, problems, w_attempts, shown = self._compose(packet, question)
             footer = "" if packet.status == "clarify" else build_footer(packet, factors=shown)

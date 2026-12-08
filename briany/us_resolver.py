@@ -58,15 +58,19 @@ def _spans(text: str):
                 yield m.start(), m.end(), inst
 
 
-def find_us(text: str) -> list:
-    """The US instruments a text names, in the order they appear, each once. Overlaps go to the longest match."""
-    taken, chosen = [], []
+def find_us_spans(text: str) -> list:
+    """[(start, end, instrument)] for every non-overlapping mention, in order of appearance. Overlaps go to the longest match."""
+    taken = []
     for start, end, inst in sorted(_spans(text or ""), key=lambda s: (-(s[1] - s[0]), s[0])):
         if all(end <= a or start >= b for a, b, _ in taken):
             taken.append((start, end, inst))
-            chosen.append((start, inst))
+    return sorted(taken, key=lambda s: s[0])
+
+
+def find_us(text: str) -> list:
+    """The US instruments a text names, in the order they appear, each once."""
     seen, out = set(), []
-    for _, inst in sorted(chosen, key=lambda c: c[0]):
+    for _s, _e, inst in find_us_spans(text):
         if inst.symbol not in seen:
             seen.add(inst.symbol)
             out.append(inst)

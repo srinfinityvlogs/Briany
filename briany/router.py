@@ -114,6 +114,7 @@ class Context:
     last_symbol: str = ""
     last_name: str = ""
     pending: str = ""         # JSON of the question a clarification is waiting on (set by Bot, answered by 'yes' or a symbol)
+    market: str = ""          # "us" when the last company was a US instrument (a follow-up then means that instrument); "" for NSE
 
 
 class RouteError(ValueError):

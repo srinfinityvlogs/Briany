@@ -8,7 +8,7 @@ from briany.answer import SUMMARY_SYSTEM, fallback_text
 from briany.bot import Answer, Bot
 from briany.llm import Chain, LlmError, ToolCall
 from briany.nse_parsers import BoardMeeting, EventItem
-from briany.router import Context
+from briany.router import UNSUPPORTED_REASONS, Context
 from test_evidence import (FULL_NEWS, FULL_NSE, NOW, RESOLVER, FakeNews, FakeNse, act, ann, assembler, build_store)
 
 DIVIDEND = [act("2026-11-09", "dividend", "Dividend - Rs 5 Per Share", False)]
@@ -128,7 +128,11 @@ def test_a_premise_the_data_contradicts_is_called_out_in_code():
 
 # ================================================================ answers the model never writes
 def test_fixed_answers_for_unsupported_questions_and_smalltalk():
+    rule_only = {"mixed_markets", "us_dividends"}                  # raised by the US rules, never by the model (see test_us_bot.py)
+    assert set(B.UNSUPPORTED) - set(UNSUPPORTED_REASONS) == rule_only
     for reason, text in B.UNSUPPORTED.items():
+        if reason in rule_only:
+            continue
         p = FP("groq", ToolCall("unsupported", {"reason": reason}))
         ans = bot([p]).ask("anything at all")
         assert ans.text == text and ans.kind == "fixed" and ans.writer == "fixed" and ans.packet is None

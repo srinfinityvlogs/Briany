@@ -59,17 +59,22 @@ def row(symbol, day, extra=None):
     return [day, v, v + 1, v - 1, v, 1000]
 
 
-def us_store(news=NEWS, filings=FILINGS, splits=None, with_news_meta=True, with_edgar_meta=True, edgar_asof="2026-12-05T18:44:56Z"):
+def fill(store, news=NEWS, filings=FILINGS, splits=None, with_news_meta=True, with_edgar_meta=True, edgar_asof="2026-12-05T18:44:56Z"):
+    """Write the fixture into any store (memory or Redis)."""
     days = [d for d in weekdays() if d != HOLIDAY]
-    s = MemoryStore()
-    s.put_us_source("alpaca", {sym: [row(sym, d) for d in days] for sym in STOCKS_AND_ETFS},
-                    {"latest_day": LAST, "asof": ASOF, "splits": splits or {}})
+    store.put_us_source("alpaca", {sym: [row(sym, d) for d in days] for sym in STOCKS_AND_ETFS},
+                        {"latest_day": LAST, "asof": ASOF, "splits": splits or {}})
     idx_days = sorted(days + [HOLIDAY])
-    s.put_us_source("yahoo", {sym: [row(sym, d) for d in (idx_days if sym == "^VIX" else days)] for sym in INDICES},
-                    {"latest_day": LAST, "asof": ASOF})
+    store.put_us_source("yahoo", {sym: [row(sym, d) for d in (idx_days if sym == "^VIX" else days)] for sym in INDICES},
+                        {"latest_day": LAST, "asof": ASOF})
     if with_news_meta:
-        s.put_us_source("news", {sym: news.get(sym, []) for sym in STOCKS_AND_ETFS}, {"asof": "2026-12-05T18:44:56Z", "symbols": {}}, kind="n")
+        store.put_us_source("news", {sym: news.get(sym, []) for sym in STOCKS_AND_ETFS}, {"asof": "2026-12-05T18:44:56Z", "symbols": {}},
+                            kind="n")
     if with_edgar_meta:
-        s.put_us_source("edgar", {sym: filings.get(sym, []) for sym in ("AAPL", "MSFT", "NVDA", "JPM", "KO")},
-                        {"asof": edgar_asof, "symbols": {}}, kind="f")
-    return s
+        store.put_us_source("edgar", {sym: filings.get(sym, []) for sym in ("AAPL", "MSFT", "NVDA", "JPM", "KO")},
+                            {"asof": edgar_asof, "symbols": {}}, kind="f")
+    return store
+
+
+def us_store(**kw):
+    return fill(MemoryStore(), **kw)

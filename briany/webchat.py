@@ -81,7 +81,8 @@ class WebChat:
         route = getattr(answer, "route", None)
         log.info("web answer kind=%s writer=%s tool=%s problems=%d tab=%s", answer.kind, answer.writer,
                  route.tool if route else "-", len(answer.problems), tab or "-")
-        return self._reply(answer.kind != "error", spaced(answer.text), answer.kind, tab=tab)
+        # the BSE tab's note is about NSE coverage; it does not belong under an answer about a US instrument
+        return self._reply(answer.kind != "error", spaced(answer.text), answer.kind, tab=None if answer.kind.startswith("us_") else tab)
 
     def reset(self) -> dict:
         """The New chat button: forget the company a follow-up would refer to."""
