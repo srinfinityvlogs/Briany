@@ -12,7 +12,8 @@ from fastapi.testclient import TestClient                      # noqa: E402
 import app as web                                               # noqa: E402
 from briany.router import Context                               # noqa: E402
 from briany.telegram_bot import MAX_QUESTION_CHARS, RATE_MINUTE, State   # noqa: E402
-from briany.webchat import BSE_NOTE, FNO_REPLY, WebChat, clean_tab       # noqa: E402
+from briany.us_data import ALPACA_SYMBOLS                                 # noqa: E402
+from briany.webchat import BSE_NOTE, CAN_DO, FNO_REPLY, WebChat, clean_tab       # noqa: E402
 
 SECRET = "chat-secret-123"
 
@@ -266,3 +267,12 @@ def test_reset_through_the_route_does_not_ask_the_bot_or_count_against_limits(cl
     r = ask(client, {"reset": True})
     assert r.status_code == 200 and r.json()["kind"] == "reset" and calls == ["reset"]
     assert ask(client, {"reset": "yes", "question": "hi"}).status_code == 200 and calls[-1] == "ask"
+
+
+def test_every_futures_reply_says_what_briany_can_do_including_every_us_symbol_it_covers():
+    """The replies used to say 'NSE end-of-day data' only; US answers went live without the wording following."""
+    assert all(reply.endswith(CAN_DO) for reply in FNO_REPLY.values())
+    for symbol in ALPACA_SYMBOLS:
+        assert symbol in CAN_DO
+    for name in ("S&P 500", "Nasdaq", "Dow", "VIX", "SEC filings", "NSE"):
+        assert name in CAN_DO

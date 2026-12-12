@@ -22,8 +22,9 @@ TAB_LABELS = {"nifty50": "Nifty 50", "fno": "All F&O", "nse": "All NSE", "bse": 
 FNO_WORDS = re.compile(
     r"\b(open interest|oi|build[- ]?ups?|option chains?|pcr|max pain|strikes?|futures?|resistance|support (?:level|zone)s?)\b", re.I)
 
-CAN_DO = ("I answer from NSE end-of-day data: why a stock moved, returns, filings, index closes, FII/DII flows and "
-          "bulk/block deals.")
+CAN_DO = ("I answer from end-of-day data. NSE: why a stock moved, returns, filings, index closes, FII/DII flows and "
+          "bulk/block deals. A few US names (SPY, QQQ, DIA, IWM, AAPL, MSFT, NVDA, JPM, KO and the S&P 500, Nasdaq, Dow "
+          "and VIX): the day's move and why, returns, comparisons, index levels and SEC filings for the companies.")
 FNO_REPLY = {
     "nse": "This tab is price-only: there is no open interest or build-up here, and I don't have that data either. " + CAN_DO,
     "bse": "This tab is price-only: there is no open interest or build-up here, and I don't have that data either. " + CAN_DO,
