@@ -3,7 +3,7 @@
 import importlib.util
 import json
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -137,6 +137,7 @@ def opener_from(handler):
 
 
 ENV = {"ALPACA_KEY_ID": "KEY123456", "ALPACA_SECRET_KEY": "SECRET987654"}
+LATER = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
 
 
 def serve(url):
@@ -151,9 +152,12 @@ def serve(url):
 
 def test_a_full_run_follows_the_pages_finds_the_match_and_keeps_secrets_out_of_the_report():
     opener, calls = opener_from(serve)
-    report = bc.collect(ENV, "t", "2026-11-30", "2026-12-12", opener=opener, sleep=lambda s: None)
+    report = bc.collect(ENV, "t", "2026-11-30", "2026-12-11", opener=opener, sleep=lambda s: None, now=LATER)
     assert len(calls) == 3                                              # one daily page and two 30-minute pages
     assert "page_token=p2" in calls[2]
+    for url in calls:                                                   # both requests carry the same exact instants, not bare dates
+        q = parse_qs(urlparse(url).query)
+        assert (q["start"], q["end"]) == (["2026-11-30T05:00:00Z"], ["2026-12-12T06:00:00Z"])
     assert report["errors"] == [] and len(report["days"]) == 1
     day = report["days"][0]
     assert day["best_volume"] == ["pre+regular+after"] and sum(s["count"] for s in day["sessions"].values()) + day["evening_before"]["count"] == len(tuesday_bars())
@@ -167,7 +171,7 @@ def test_a_refused_intraday_request_is_reported_without_crashing():
     def handler(url):
         return FakeResp(403, {"message": "subscription does not permit querying recent SIP data"}) if "30Min" in url else serve(url)
     opener, _ = opener_from(handler)
-    report = bc.collect(ENV, "", "2026-11-30", "2026-12-12", opener=opener, sleep=lambda s: None)
+    report = bc.collect(ENV, "", "2026-11-30", "2026-12-11", opener=opener, sleep=lambda s: None, now=LATER)
     assert report["days"] == [] and len(report["errors"]) == 1 and report["errors"][0].startswith("30Min 403")
     assert any(line.startswith("ERROR 30Min 403") for line in bc.summary_lines(report))
 
@@ -177,3 +181,13 @@ def test_missing_keys_are_named_and_nothing_is_requested():
     report = bc.collect({"ALPACA_KEY_ID": "x"}, "", "a", "b", opener=opener)
     assert report["error"] == "missing env: ALPACA_SECRET_KEY" and calls == []
     assert bc.summary_lines(report) == ["us-bar-check: missing env: ALPACA_SECRET_KEY"]
+
+
+def test_the_window_runs_from_midnight_eastern_to_the_morning_after_the_last_date():
+    now = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    assert bc.window("2026-11-30", "2026-12-11", now) == ("2026-11-30T05:00:00Z", "2026-12-12T06:00:00Z")
+
+
+def test_the_end_is_never_newer_than_twenty_minutes_ago_because_the_free_plan_refuses_recent_sip_data():
+    now = datetime(2026, 12, 12, 5, 30, tzinfo=timezone.utc)
+    assert bc.window("2026-11-30", "2026-12-11", now) == ("2026-11-30T05:00:00Z", "2026-12-12T05:10:00Z")

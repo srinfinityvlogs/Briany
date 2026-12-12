@@ -10,7 +10,7 @@ bars never start before 04:00 or after 20:00, the feed has no overnight trades a
 Secrets come from the environment only (ALPACA_KEY_ID, ALPACA_SECRET_KEY); request headers are never recorded and the finished
 report is scanned for the secret values before it is written (the helpers are the ones in us_samples.py).
 
-Usage: python scripts/us_bar_check.py --out us-bar-check.json --start 2026-11-30 --end 2026-12-12
+Usage: python scripts/us_bar_check.py --out us-bar-check.json --start 2026-11-30 --end 2026-12-11
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ import time
 import urllib.parse
 import urllib.request
 from collections import Counter
-from datetime import datetime, time as dtime, timedelta
+from datetime import datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -60,6 +60,17 @@ def session_of(t: dtime) -> str:
 
 def parse_t(text: str) -> datetime:
     return datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone(ET)
+
+
+def window(start: str, end: str, now: datetime) -> tuple:
+    """(start, end) as exact UTC instants for both requests. Start is midnight Eastern of the first date. End is 06:00 UTC the day
+    after the last date, which is past the 20:00 Eastern end of that evening's extended session, and never later than 20 minutes ago:
+    the free plan refuses SIP data newer than 15 minutes, and a date-only end is read as the end of that day, which broke the first run."""
+    first = datetime.fromisoformat(start).replace(tzinfo=ET).astimezone(timezone.utc)
+    last = datetime.fromisoformat(end).replace(tzinfo=timezone.utc) + timedelta(days=1, hours=6)
+    last = min(last, now - timedelta(minutes=20))
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
+    return first.strftime(fmt), last.strftime(fmt)
 
 
 def bars_url(symbols, timeframe: str, start: str, end: str, token: str | None = None) -> str:
@@ -161,16 +172,18 @@ def verdict(rows: list) -> list:
     return out
 
 
-def collect(env, tag, start, end, opener=urllib.request.urlopen, sleep=time.sleep) -> dict:
+def collect(env, tag, start, end, opener=urllib.request.urlopen, sleep=time.sleep, now=None) -> dict:
     key, secret = env.get("ALPACA_KEY_ID", ""), env.get("ALPACA_SECRET_KEY", "")
-    report = {"tag": tag, "window": {"start": start, "end": end}, "symbols": list(SYMBOLS)}
+    report = {"tag": tag, "symbols": list(SYMBOLS)}
     missing = [n for n, v in (("ALPACA_KEY_ID", key), ("ALPACA_SECRET_KEY", secret)) if not v]
     if missing:
         report["error"] = "missing env: " + ", ".join(missing)
         return report
+    first, last = window(start, end, now or datetime.now(timezone.utc))
+    report["window"] = {"first_date": start, "last_date": end, "start": first, "end": last}
     headers = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret, "Accept": "application/json"}
-    daily, p1, e1 = fetch_bars(headers, SYMBOLS, "1Day", start, end, opener, sleep)
-    intraday, p2, e2 = fetch_bars(headers, SYMBOLS, "30Min", start + "T00:00:00Z", end + "T00:00:00Z", opener, sleep)
+    daily, p1, e1 = fetch_bars(headers, SYMBOLS, "1Day", first, last, opener, sleep)
+    intraday, p2, e2 = fetch_bars(headers, SYMBOLS, "30Min", first, last, opener, sleep)
     report["probes"] = p1 + p2
     report["errors"] = [e for e in (e1, e2) if e]
     report["days"] = analyse(daily, intraday) if not e1 and not e2 else []
@@ -183,7 +196,8 @@ def collect(env, tag, start, end, opener=urllib.request.urlopen, sleep=time.slee
 def summary_lines(report: dict) -> list:
     if report.get("error"):
         return ["us-bar-check: " + report["error"]]
-    lines = ["us-bar-check %s .. %s %s" % (report["window"]["start"], report["window"]["end"], report.get("tag", ""))]
+    lines = ["us-bar-check %s .. %s (fetched %s to %s) %s" % (report["window"]["first_date"], report["window"]["last_date"],
+                                                          report["window"]["start"], report["window"]["end"], report.get("tag", ""))]
     lines += ["ERROR " + e for e in report.get("errors", [])]
     for r in report.get("days", []):
         c = r["combos"]
@@ -202,7 +216,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Alpaca daily bar contents since 23/5 trading")
     ap.add_argument("--out", default="us-bar-check.json")
     ap.add_argument("--start", default="2026-11-30")
-    ap.add_argument("--end", default="2026-12-12")
+    ap.add_argument("--end", default="2026-12-11", help="last date to include")
     ap.add_argument("--tag", default="")
     args = ap.parse_args(argv)
     env = dict(os.environ)

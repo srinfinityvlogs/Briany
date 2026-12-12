@@ -10,9 +10,9 @@ on:
         required: false
         default: "2026-11-30"
       end:
-        description: "End date, exclusive (YYYY-MM-DD)"
+        description: "Last date to include (YYYY-MM-DD)"
         required: false
-        default: "2026-12-12"
+        default: "2026-12-11"
 
 permissions:
   contents: read
