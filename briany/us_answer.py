@@ -50,7 +50,7 @@ def render_move(p) -> str:
     close, prev, chg, rng, vol = p.facts[:5]
     lines = [f"{p.name} ({p.symbol}) closed at {close.value} on {human_date(p.as_of)}, {_moved(chg.raw)} the previous close of "
              f"{prev.value} ({human_date(prev.date)}).",
-             f"Day range {rng.value}; volume {vol.value}."]
+             f"Day range {rng.value}; volume {vol.value}, counting all trading hours and not only the regular session."]
     if p.context:
         parts = [f"{c.label} closed at {c.value}" if c.source == "Yahoo Finance index data (unofficial)" else f"{c.label} {_rose(c.raw)}"
                  for c in p.context]

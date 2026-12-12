@@ -10,6 +10,18 @@ What the capture runs of 28 and 29 Nov 2026 showed (see scripts/us_samples.py):
   * Yahoo answers plain HTTP with 429 from a GitHub runner; curl_cffi impersonating Chrome gets 200. Index levels (^GSPC, ^IXIC,
     ^DJI, ^VIX) exist only there among the free sources, so Yahoo is the optional index source and Alpaca the primary.
 
+What the bar check of 12 Dec 2026 showed (SPY and NVDA, 30 Nov to 11 Dec, scripts/us_bar_check.py, 20 symbol-days):
+  * The daily open, high, low and close are the regular session's: high and low equal the 09:30-16:00 extremes, and the close is
+    within about 20 cents of the last trade before 16:00 (the closing auction price). 23-hour trading, which began with the
+    Sunday evening session of 6 Dec, did not change them.
+  * The daily volume is every consolidated trade in the Eastern calendar day: 04:00-20:00 up to 4 Dec (NVDA matched the sum of
+    the 30-minute bars exactly on all 5 days), and 00:00-24:00 since 7 Dec, which adds the early hours and that day's own evening
+    (NVDA matched exactly on all 5 days; the exchanges' trade date, which puts the evening before into the day, matched worse).
+    The regular session is only 67% to 88% of it, so the volume is labelled as all trading hours.
+  * Alpaca stamps the day's bar at Eastern midnight, so no bar for the next trade date exists on a Monday evening; a bar dated today
+    is dropped before FINAL_AFTER_ET as before. The latest day's volume can still grow until midnight Eastern, and the next run,
+    which replaces the whole window, corrects it.
+
 A US trading day is a date that has a bar for the anchor symbol (SPY); no holiday list is typed in. A bar dated today is not
 final before FINAL_AFTER_ET, so it is dropped until then (a half-day close is at 13:00 ET, a normal one at 16:00 ET).
 Row layout everywhere: [date, open, high, low, close, volume].

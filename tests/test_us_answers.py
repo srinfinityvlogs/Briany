@@ -67,7 +67,7 @@ def test_the_nvda_move_of_4_dec_has_its_numbers_context_and_factors():
 def test_the_full_text_of_the_nvda_answer():
     assert render_us(asm().move("NVDA")) == "\n".join([
         "NVIDIA Corporation (NVDA) closed at $138.81 on 4 Dec 2026, down 7.81% from the previous close of $150.57 (3 Dec 2026).",
-        "Day range $136.20 to $150.00; volume 123,456,789 shares.",
+        "Day range $136.20 to $150.00; volume 123,456,789 shares, counting all trading hours and not only the regular session.",
         "Market that day: SPY (S&P 500 ETF) fell 1.50%; QQQ (Nasdaq-100 ETF) fell 2.64%; "
         "VIX (Cboe Volatility Index) closed at 21.67 (+17.39%, +3.21 points).",
         "Possible contributing factors (not confirmed causes):",
