@@ -39,6 +39,15 @@ def _usd(x: float) -> str:
     return f"${x:,.2f}"
 
 
+def _news_timing(t_et: datetime, day: str) -> str:
+    """Where a headline sits against the day it is listed for. The window runs from the previous 16:00 ET, so a headline
+    stamped on an earlier calendar day is after the previous close; comparing clock times alone called 16:31 the evening
+    before 'during the session'."""
+    if t_et.date() < Date.fromisoformat(day):
+        return "after the previous close"
+    return "before the open" if t_et.time() < time(9, 30) else "during the session"
+
+
 def _et_utc(day: str, t: time) -> str:
     return datetime.combine(Date.fromisoformat(day), t, tzinfo=D.ET).astimezone(timezone.utc).strftime(UTC_FMT)
 
@@ -159,7 +168,7 @@ class UsAssembler:
             items.sort(key=lambda r: r[0], reverse=True)
             for r in items[:MAX_HEADLINES]:
                 t_et = datetime.fromisoformat(r[0].replace("Z", "+00:00")).astimezone(D.ET)
-                factors.append(Factor("news", r[0], "before the open" if t_et.time() < time(9, 30) else "during the session", r[1],
+                factors.append(Factor("news", r[0], _news_timing(t_et, day), r[1],
                                       f"Alpaca news ({r[3]})" if r[3] else "Alpaca news", r[3], r[2]))
             if len(items) > MAX_HEADLINES:
                 gaps.append(Gap("more_headlines", f"{len(items) - MAX_HEADLINES} more headlines in that window are not listed.", "info"))

@@ -53,3 +53,13 @@ def test_the_daily_flow_snapshot_has_several_chances_and_is_also_part_of_the_pri
     extra = [s for s in steps if "flows_ingest" in str(s.get("run", ""))]
     assert len(extra) == 1 and extra[0].get("continue-on-error") is True and "schedule" in str(extra[0].get("if"))
     assert "REDIS_URL" in (extra[0].get("env") or {})
+
+
+def test_the_price_ingest_has_six_chances_a_day_and_leaves_the_corporate_actions_refresh_to_its_own_workflow():
+    """Two slots (20:00 and 03:00 IST) ran 3 to 20 hours late and Friday's file was not in on Saturday morning. The scheduled
+    run asks for the actions copy only when it is not already fresh, so six runs do not mean six NSE calls."""
+    root = Path(__file__).resolve().parents[1] / ".github" / "workflows"
+    prices = yaml.safe_load((root / "ingest.yml").read_text())
+    assert len(_crons(prices)) >= 6
+    run = next(s["run"] for s in prices["jobs"]["ingest"]["steps"] if "briany.ingest --recent" in str(s.get("run", "")))
+    assert "--refresh-actions --skip-if-fresh" in run

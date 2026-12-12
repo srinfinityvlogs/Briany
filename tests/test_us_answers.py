@@ -101,6 +101,18 @@ def test_the_session_starts_at_half_past_nine_eastern():
                                                                            ("a second before the open", "before the open")]
 
 
+def test_a_headline_from_the_evening_before_is_after_the_previous_close_not_during_the_session():
+    news = {"NVDA": [["2026-12-03T21:31:00Z", "evening before", "https://x/1", "fiscal.ai", "a"],            # 16:31 ET on 3 Dec
+                     ["2026-12-04T03:00:00Z", "late evening", "https://x/2", "fiscal.ai", "b"],             # 22:00 ET on 3 Dec
+                     ["2026-12-04T04:59:59Z", "last second of 3 Dec", "https://x/3", "fiscal.ai", "c"],      # 23:59:59 ET on 3 Dec
+                     ["2026-12-04T05:00:00Z", "first second of 4 Dec", "https://x/4", "fiscal.ai", "d"]]}    # 00:00:00 ET on 4 Dec
+    p = asm(news=news).move("NVDA")
+    assert [(f.title, f.timing) for f in p.factors if f.kind == "news"] == [
+        ("first second of 4 Dec", "before the open"), ("last second of 3 Dec", "after the previous close"),
+        ("late evening", "after the previous close"), ("evening before", "after the previous close")]
+    assert "- 3 Dec, 16:31 ET (after the previous close): evening before [fiscal.ai]" in render_us(p).splitlines()
+
+
 def test_only_five_headlines_are_listed_and_the_rest_are_counted():
     many = [[f"2026-12-04T1{h}:00:00Z", f"headline {h}", f"https://x/{h}", "fiscal.ai", f"i{h}"] for h in range(8)]
     p = asm(news={"NVDA": many}).move("NVDA")

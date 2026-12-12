@@ -2,8 +2,14 @@ name: ingest-prices
 
 on:
   schedule:
-    - cron: "30 14 * * 1-5"      # 20:00 IST Mon-Fri (GitHub may start scheduled runs hours late)
-    - cron: "30 21 * * 1-5"      # 03:00 IST Tue-Sat: safety net so data is in before the 9:15 open
+    # Six chances, because GitHub started the two old slots (20:00 and 03:00 IST) 3 to 20 hours late and Friday's file was
+    # still not in on Saturday morning. A run is idempotent: a day already stored is skipped, a day not yet published is no_file.
+    - cron: "27 14 * * 1-5"      # 19:57 IST Mon-Fri
+    - cron: "52 15 * * 1-5"      # 21:22 IST Mon-Fri
+    - cron: "38 17 * * 1-5"      # 23:08 IST Mon-Fri
+    - cron: "19 21 * * 1-5"      # 02:49 IST Tue-Sat
+    - cron: "46 0 * * 2-6"       # 06:16 IST Tue-Sat
+    - cron: "33 4 * * 2-6"       # 10:03 IST Tue-Sat
   workflow_dispatch:
     inputs:
       start:
@@ -75,12 +81,12 @@ jobs:
             python -m briany.ingest --start "$IN_START" --end "${IN_END:-$IN_START}"
           else
             python -m briany.ingest --recent 7; rc1=$?
-            python -m briany.ingest --refresh-actions; rc2=$?
+            python -m briany.ingest --refresh-actions --skip-if-fresh; rc2=$?
             exit $(( rc1 || rc2 ))
           fi
       - name: Also store the day's FII/DII flows and deals
         # NSE keeps only the latest day, so a run that is dropped loses a day for good. This workflow's schedule has proven
-        # reliable, so it also takes the snapshot (idempotent: an unchanged day is not rewritten). A failure here is shown as
+        # frequent (six slots a day), so it also takes the snapshot (idempotent: an unchanged day is not rewritten). A failure here is shown as
         # a warning and does not fail the price ingest.
         if: always() && github.event_name == 'schedule'
         continue-on-error: true
