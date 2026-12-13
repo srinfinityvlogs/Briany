@@ -238,6 +238,7 @@ def test_a_good_summary_is_accepted_in_any_date_and_number_format():
     (("moved +0.50%", "moved +0.50% because of a filing"), "causal wording"),
     (("up 8.91%", "up 9.5%"), "number not in the data: 9.5%"),
     (("up 8.91%", "down 8.91%"), "direction contradicts the data"),
+    (("up 8.91%", "up +8.91%"), "without a sign"),
     (("(ACME)", "(XYZCORP)"), "name or ticker not in the data: XYZCORP"),
     (("that day", "that day at 3:30 PM"), "clock time"),
     (("9 Nov 2026", "10 Nov 2026"), "date not in the data: 10 Nov 2026"),
@@ -372,3 +373,23 @@ def test_html_footer_escapes_the_sources_line_but_plain_text_does_not():
     p = Packet("move", "ok", "X", "X", "2026-11-10T09:00:00+05:30", factors=(f, g))
     assert "Sources: Google News headlines; NSE <filings> & more" in A.build_footer(p)
     assert "Sources: Google News headlines; NSE &lt;filings&gt; &amp; more" in A.build_footer(p, html_links=True)
+
+
+@pytest.mark.parametrize("text", ["down -2.48% from the previous close", "up +0.42% from the previous close",
+                                  "FII/FPI net selling was -444.45 Rs crore", "DII net buying was +1,272.32 Rs crore",
+                                  "The stock fell −3.1% that day", "higher +1.5%", "Down  -2%"])
+def test_a_sign_straight_after_a_direction_word_is_a_double_negative(text):
+    assert A.REDUNDANT_SIGN.search(text)
+
+
+@pytest.mark.parametrize("text", ["down 2.48% from the previous close", "up 0.42% from the previous close",
+                                  "The median change across 3,430 listed stocks was -0.27%, with 1,425 stocks up and 1,942 down.",
+                                  "FII/FPI net selling was 444.45 Rs crore", "DII net buying was 1,272.32 Rs crore",
+                                  "The median listed stock moved +0.50% that day, with 151 stocks up and 50 down.",
+                                  "That is -2.48% from the previous close of ₹4,418.80."])
+def test_signs_that_are_not_redundant_are_left_alone(text):
+    assert not A.REDUNDANT_SIGN.search(text)
+
+
+def test_the_writer_is_told_to_drop_the_sign_after_a_direction_word():
+    assert "never 'down -2.48%'" in A.SUMMARY_SYSTEM

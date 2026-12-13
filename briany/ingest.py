@@ -142,6 +142,43 @@ def backfill(store, start, end, fetch=fetch_bhavcopy, force=False,
     return counts
 
 
+def verify_closes(store, today: Date, fetch=fetch_bhavcopy, window: int = 10, quiet_limit: int = 4, log=print) -> list:
+    """Problems with the stored closes; an empty list means fine. Looks at the last `window` weekdays before `today` (the IST date).
+    A weekday that is not stored must have no file at NSE (a holiday). Two things are problems: NSE has the file but it is not
+    stored, and `quiet_limit` or more of the newest weekdays in a row with no file at all (a very long holiday, or NSE moved its
+    files and every day now looks like a holiday)."""
+    problems, quiet, newest_run, seen, day = [], [], True, 0, today
+    while seen < window:
+        day -= timedelta(days=1)
+        if day.weekday() >= 5:
+            continue
+        seen += 1
+        iso = day.isoformat()
+        if store.has_day(iso):
+            log(f"{iso}: stored")
+            newest_run = False
+            continue
+        try:
+            text = fetch(iso)
+        except FetchError as e:
+            log(f"{iso}: could not ask NSE")
+            problems.append(f"{iso}: could not ask NSE whether it has the file ({e})")
+            newest_run = False
+            continue
+        if text is None:
+            log(f"{iso}: not stored, and NSE has no file (a holiday)")
+            if newest_run:
+                quiet.append(iso)
+        else:
+            log(f"{iso}: NSE HAS the file but it is not stored")
+            problems.append(f"{iso}: NSE has the file but it is not stored")
+            newest_run = False
+    if len(quiet) >= quiet_limit:
+        problems.append(f"NSE has no file for the newest {len(quiet)} weekdays ({quiet[-1]} .. {quiet[0]}): "
+                        "a very long holiday, or NSE moved its files")
+    return problems
+
+
 def connect():
     """Validate REDIS_URL, connect, ping. Returns (client, store, settings). Never prints the URL."""
     from briany.config import Settings
@@ -171,6 +208,8 @@ def main(argv=None):
     ap.add_argument("--recent", type=int, help="ingest the last N calendar days up to today (IST)")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--check", action="store_true", help="read-only report on what is stored")
+    ap.add_argument("--verify", action="store_true",
+                    help="exit 1 when a recent weekday's close is missing although NSE has its file (or NSE has gone quiet)")
     ap.add_argument("--refresh-instruments", action="store_true",
                     help="store the instrument list from the newest stored day's file")
     ap.add_argument("--skip-if-fresh", action="store_true",
@@ -191,6 +230,12 @@ def main(argv=None):
     if a.check:
         from briany.dbcheck import run_check
         sys.exit(0 if run_check(store) else 1)
+    if a.verify:
+        problems = verify_closes(store, datetime.now(ZoneInfo("Asia/Kolkata")).date())
+        for line in problems:
+            print("PROBLEM:", line)
+        print("ok: every recent weekday has a stored close or no NSE file" if not problems else f"{len(problems)} problem(s)")
+        sys.exit(1 if problems else 0)
     if a.rebuild_jumps:
         print("large-move records rebuilt:", rebuild_jumps(store))
         return

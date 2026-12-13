@@ -22,7 +22,7 @@ from briany.us_router import US_TOOLS, us_route
 
 WRITER_KINDS = ("move",)          # packet kinds whose wording the model may rephrase (all others are code-built)
 
-HELP = ("I answer questions about one NSE-listed stock or ETF at a time:\n"
+HELP = ("I answer questions about one stock or ETF at a time (NSE-listed, plus a few US names):\n"
         "- Why it moved: 'why is Tata Steel up today?'\n"
         "- Price return: 'TCS 6 month return' (1 week, 1 month, 3 months, 6 months, 1 year or year to date)\n"
         "- Filings and dates: 'any announcements from Infosys?'\n"
@@ -44,16 +44,16 @@ UNSUPPORTED = {
                    "short-selling deals ('FII DII today', 'bulk deals today') and NSE index closes ('Nifty 50 close today').",
     "flows_stock": "FII/DII figures are market-wide daily totals; I can't show what FIIs or DIIs did in one stock. "
                    "Try 'FII DII today'.",
-    "index_not_covered": "I only have NSE indices (for example Nifty 50, Nifty Bank, Nifty IT, India VIX). BSE indices "
-                         "such as the Sensex are not covered.",
+    "index_not_covered": "I have NSE indices (for example Nifty 50, Nifty Bank, Nifty IT, India VIX) and the US S&P 500, "
+                         "Nasdaq, Dow and VIX. Other indices, such as the BSE Sensex, are not covered.",
     "period": "I can give 1 week, 1 month, 3 months, 6 months, 1 year or year-to-date returns.",
     "company_not_found": "I couldn't tell which company you mean. Please give the company name or NSE symbol.",
     "mixed_markets": "I can answer about US instruments or about NSE ones, but not both in one question: the prices are in different \
 currencies and the markets keep different calendars. Ask about each on its own.",
     "us_dividends": "I don't have dividend or ex-dividend dates for US instruments, and the US prices I show are not adjusted for \
 dividends. I can show a day's move, a price return, a comparison, an index close or the latest SEC filings.",
-    "other": "I can answer questions about one NSE-listed stock: why it moved, its return over a period, or its "
-             "latest filings and results dates. For an NSE index I can give its close on a day.",
+    "other": "I can answer questions about one NSE-listed stock, or one of a few US stocks and ETFs: why it moved, its return "
+             "over a period, or its latest filings and results dates. For an NSE or US index I can give its close on a day.",
 }
 # market_data, when the question names a stock: not a market-wide figure, so say what can be asked about a stock
 STOCK_PRICE = ("I don't have a latest price or close for a single stock. I can show why a stock moved "

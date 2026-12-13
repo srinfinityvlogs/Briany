@@ -63,6 +63,9 @@ DATE_ISO = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
 DATE_DMY = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+{_MON_RE}(?:,?\s+(\d{{4}}))?\b", re.I)
 DATE_MDY = re.compile(rf"\b{_MON_RE}\s+(\d{{1,2}})(?:st|nd|rd|th)?\b(?:,?\s+(\d{{4}}))?", re.I)
 CLOCK = re.compile(r"\b\d{1,2}:\d{2}\b|\b\d{1,2}\s?(?:am|pm)\b", re.I)
+# A direction word already says the sign: 'down -2.48%', 'up +0.42%' and 'net selling was -444.45' read as double negatives.
+REDUNDANT_SIGN = re.compile(r"\b(up|down|higher|lower|rose|fell|gained|dropped|declined|buying|selling|bought|sold)\b"
+                            r"(?:\s+\w+){0,2}?\s*[+\-−]\s?₹?\d", re.I)
 NUMBER = re.compile(r"(?<![\w.])[+\-−]?₹?\s?\d[\d,]*(?:\.\d+)?%?")
 URL = re.compile(r"https?://\S+")
 BULLET = re.compile(r"^\s*(?:[-•*]|\d+[.)])\s+", re.M)
@@ -243,6 +246,8 @@ def validate_summary(text: str, p: Packet) -> list:
         problems.append(f"summary too long ({len(lines)} lines, {len(text)} characters)")
     if SUMMARY_BANNED.search(text):
         problems.append("the summary must not discuss factors, filings or news (code adds them)")
+    if REDUNDANT_SIGN.search(text):
+        problems.append("write a size after a direction word without a sign: 'down 2.48%', not 'down -2.48%'")
     safety, seen = _safety_problems(text, p)
     problems += safety
     close, chg = p.facts[0], main_change(p)
@@ -586,7 +591,10 @@ Rules:
    then the market context if the packet has it.
 5. Do not mention filings, announcements, news, headlines or possible factors: they are added separately.
 6. Never explain why the price moved. Never give advice or predictions.
-7. If the packet shows no 'Change from previous close', do not describe the price as up, down, higher or lower."""
+7. If the packet shows no 'Change from previous close', do not describe the price as up, down, higher or lower.
+8. After a word such as up, down, higher, lower, rose, fell, net buying or net selling, write the size without a plus or minus
+   sign: 'down 2.48%', 'net selling was 444.45 Rs crore', never 'down -2.48%' or 'net selling was -444.45'. Everywhere else
+   copy the number with its sign as written."""
 
 
 def summary_input(p: Packet) -> str:

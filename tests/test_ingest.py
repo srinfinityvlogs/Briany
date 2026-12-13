@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 import pytest
 
+from datetime import date
+
 from briany.ingest import (backfill, ingest_day, memory_report, prune_history, redis_url_problem,
-                           redis_url_structure_problem, calendar_days)
+                           redis_url_structure_problem, calendar_days, verify_closes)
 from briany.marketdata import DataError
 from briany.nsefiles import FetchError
 from briany.store import MemoryStore
@@ -165,3 +167,62 @@ def test_prune_history_never_exceeds_per_run_cap():
         s.put_day(f"2024-01-{i % 28 + 1:02d}" if i < 28 else f"2024-02-{i - 27:02d}", {"A": PriceRow(1.0)})
     s.put_day("2026-02-06", {"A": PriceRow(1.0)})
     assert len(prune_history(s, 380, max_per_run=10)) == 10
+
+
+# ---------------------------------------------------------------- verify_closes (the watchdog behind verify-prices)
+class Days:
+    def __init__(self, days):
+        self.days = set(days)
+
+    def has_day(self, day):
+        return day in self.days
+
+
+MON = date(2026, 12, 14)                      # a Monday; the weekdays before it are 11, 10, 9, 8, 7, 4, 3, 2, 1 Dec and 30 Nov
+WEEKDAYS = ["2026-12-11", "2026-12-10", "2026-12-09", "2026-12-08", "2026-12-07",
+            "2026-12-04", "2026-12-03", "2026-12-02", "2026-12-01", "2026-11-30"]
+
+
+def test_when_every_weekday_is_stored_nothing_is_asked_of_nse_and_weekends_are_skipped():
+    fetch = fake_fetch({})
+    assert verify_closes(Days(WEEKDAYS), MON, fetch=fetch, log=lambda s: None) == []
+    assert fetch.calls == []                                   # nothing to ask; 12-13 and 12-12 (Sun, Sat) never looked at
+
+
+def test_a_day_that_is_not_stored_and_has_no_nse_file_is_a_holiday_not_a_problem():
+    stored = [d for d in WEEKDAYS if d != "2026-12-03"]
+    fetch = fake_fetch({})                                     # NSE answers 404 (None) for 3 Dec
+    assert verify_closes(Days(stored), MON, fetch=fetch, log=lambda s: None) == [] and fetch.calls == ["2026-12-03"]
+
+
+def test_a_day_that_NSE_has_but_the_store_lacks_is_a_problem():
+    stored = [d for d in WEEKDAYS if d != "2026-12-10"]
+    fetch = fake_fetch({"2026-12-10": "csv text"})
+    assert verify_closes(Days(stored), MON, fetch=fetch, log=lambda s: None) == ["2026-12-10: NSE has the file but it is not stored"]
+
+
+def test_a_refused_question_to_nse_is_a_problem_with_the_reason():
+    stored = [d for d in WEEKDAYS if d != "2026-12-11"]
+    fetch = fake_fetch({"2026-12-11": FetchError("HTTP 403")})
+    assert verify_closes(Days(stored), MON, fetch=fetch, log=lambda s: None) == [
+        "2026-12-11: could not ask NSE whether it has the file (HTTP 403)"]
+
+
+def test_four_newest_weekdays_in_a_row_without_any_file_is_a_problem_but_three_is_not():
+    four = [d for d in WEEKDAYS if d not in WEEKDAYS[:4]]      # 11, 10, 9, 8 Dec missing and no files
+    assert verify_closes(Days(four), MON, fetch=fake_fetch({}), log=lambda s: None) == [
+        "NSE has no file for the newest 4 weekdays (2026-12-08 .. 2026-12-11): a very long holiday, or NSE moved its files"]
+    three = [d for d in WEEKDAYS if d not in WEEKDAYS[:3]]
+    assert verify_closes(Days(three), MON, fetch=fake_fetch({}), log=lambda s: None) == []
+
+
+def test_only_the_newest_run_of_quiet_days_counts_toward_the_limit():
+    # 11 Dec stored, then 10, 9, 8, 7 Dec all without files: an old gap, not a current silence
+    stored = ["2026-12-11"] + WEEKDAYS[5:]
+    assert verify_closes(Days(stored), MON, fetch=fake_fetch({}), log=lambda s: None) == []
+
+
+def test_the_window_is_the_last_ten_weekdays_by_default_and_can_be_changed():
+    fetch = fake_fetch({})
+    verify_closes(Days([]), MON, fetch=fetch, window=3, log=lambda s: None)
+    assert fetch.calls == ["2026-12-11", "2026-12-10", "2026-12-09"]

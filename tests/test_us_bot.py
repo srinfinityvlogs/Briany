@@ -196,3 +196,10 @@ def test_production_wiring_hands_the_us_assembler_to_the_bot(monkeypatch):
     assert isinstance(chat.bot.us, UsAssembler)
     ans = chat.ask("how did NVDA do today")
     assert ans["ok"] and ans["kind"] == "us_move" and ans["text"].startswith(FIRST)
+
+
+def test_the_help_and_refusal_texts_no_longer_say_nse_only():
+    assert B.HELP.startswith("I answer questions about one stock or ETF at a time (NSE-listed, plus a few US names):")
+    for reason in ("index_not_covered", "other"):
+        assert "US" in B.UNSUPPORTED[reason], reason
+    assert B.UNSUPPORTED["index_not_covered"].endswith("Other indices, such as the BSE Sensex, are not covered.")

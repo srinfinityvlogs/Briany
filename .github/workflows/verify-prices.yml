@@ -1,0 +1,34 @@
+name: verify-prices
+
+# A watchdog for the NSE end-of-day closes. It makes one more attempt to store the last 10 days, then goes RED (GitHub emails you
+# when a scheduled run fails) if a recent weekday has no stored close although NSE has its file, if NSE cannot be asked, or if the
+# newest 4 weekdays in a row have no NSE file at all (a very long holiday, or NSE moved its files). Holidays alone stay green.
+on:
+  schedule:
+    - cron: "23 7 * * 2-6"        # 12:53 IST Tue-Sat, after the last ingest-prices slot of the night; never on the hour
+  workflow_dispatch:
+
+concurrency:
+  group: ingest-prices
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-ingest.txt
+      - name: One more attempt to store the last 10 days (a failure here is judged by the next step)
+        env:
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          REDIS_MAX_MEMORY_MB: "30"
+        run: python -m briany.ingest --recent 10 || true
+      - name: Verify the stored closes (red run = a recent close is missing)
+        env:
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          REDIS_MAX_MEMORY_MB: "30"
+        run: python -m briany.ingest --verify

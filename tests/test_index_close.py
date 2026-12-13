@@ -367,7 +367,7 @@ def test_end_to_end_refusals_are_plain_and_keep_no_stock_footer():
     none = asm(days=("2026-10-30", "2026-11-03", "2026-11-10"), opener=Opener(NOTHING), now=datetime(2026, 11, 10, 20, 0, tzinfo=IST))
     ans = Bot(none, DeadChain(), RESOLVER, now=lambda: datetime(2026, 11, 10, 20, 0, tzinfo=IST)).ask("nifty today")
     assert ans.kind == "index" and "could not be fetched" in ans.text and "23,810" not in ans.text
-    assert bot().ask("sensex today").text.startswith("I only have NSE indices")
+    assert bot().ask("sensex today").text.startswith("I have NSE indices")
     assert "Nifty 50 close today" in bot().ask("what is the index today").text
 
 

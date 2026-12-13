@@ -113,7 +113,7 @@ def test_build_handler_wires_everything_and_a_webhook_call_reaches_telegram(clie
                             api_post=lambda url, payload, timeout: (sent.append(payload) or (200, "")))
     monkeypatch.setattr(web, "get_handler", lambda: handler)
     assert post(client).status_code == 200
-    assert [p["text"] for p in sent if "text" in p][0].startswith("I answer questions about one NSE-listed stock")
+    assert [p["text"] for p in sent if "text" in p][0].startswith("I answer questions about one stock or ETF at a time (NSE-listed, plus a few US names)")
 
 
 def test_build_handler_reads_the_allowlist_and_limits_from_the_environment():
