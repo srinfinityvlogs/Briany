@@ -203,9 +203,9 @@ def test_a_day_that_NSE_has_but_the_store_lacks_is_a_problem():
 
 def test_a_refused_question_to_nse_is_a_problem_with_the_reason():
     stored = [d for d in WEEKDAYS if d != "2026-12-11"]
-    fetch = fake_fetch({"2026-12-11": FetchError("HTTP 403")})
+    fetch = fake_fetch({"2026-12-11": FetchError("network timeout")})
     assert verify_closes(Days(stored), MON, fetch=fetch, log=lambda s: None) == [
-        "2026-12-11: could not ask NSE whether it has the file (HTTP 403)"]
+        "2026-12-11: could not ask NSE whether it has the file (network timeout)"]
 
 
 def test_four_newest_weekdays_in_a_row_without_any_file_is_a_problem_but_three_is_not():

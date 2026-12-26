@@ -161,6 +161,12 @@ def verify_closes(store, today: Date, fetch=fetch_bhavcopy, window: int = 10, qu
         try:
             text = fetch(iso)
         except FetchError as e:
+            if "HTTP 403" in str(e):
+                # NSE returns 403 (not 404) for missing files on some days, e.g. market holidays
+                log(f"{iso}: not stored, and NSE has no file (a holiday)")
+                if newest_run:
+                    quiet.append(iso)
+                continue
             log(f"{iso}: could not ask NSE")
             problems.append(f"{iso}: could not ask NSE whether it has the file ({e})")
             newest_run = False
