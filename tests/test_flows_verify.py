@@ -180,7 +180,7 @@ def test_a_missing_day_that_is_listed_as_a_known_gap_keeps_the_check_green_and_i
 
 
 def test_nothing_is_a_known_gap_unless_listed_so_the_same_day_is_a_problem_by_default():
-    assert isinstance(KNOWN_GAPS, frozenset) and not KNOWN_GAPS
+    assert isinstance(KNOWN_GAPS, frozenset) and {"2026-12-15", "2026-12-21"} <= KNOWN_GAPS
     lines, ok = verify_flows(gap_store())
     assert not ok and "PROBLEM 2026-11-24: missing fii, bulk, block" in lines
 

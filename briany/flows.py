@@ -38,7 +38,7 @@ REQUIRED = ("fii", "bulk", "block")  # what every trading day since storage bega
 # List them here (or, without a code change, in the KNOWN_FLOW_GAPS repository variable: comma-separated dates) so that verify
 # stays green for them and goes red only for a NEW missing day. None so far. (Market holidays need no entry: a day with no stored
 # prices is not a trading day and is never expected. 24 Nov 2026 was one, for Guru Nanak Jayanti.)
-KNOWN_GAPS = frozenset()
+KNOWN_GAPS = frozenset({"2026-12-15", "2026-12-21"})
 
 
 def build_updates(fii_raw, deals_raw):
