@@ -74,7 +74,11 @@ class NseClient:
                  clock=time.monotonic, retries=1, timeout=30):
         self.cache, self.min_interval = cache, min_interval
         self._jar = http.cookiejar.CookieJar()
-        self._open = opener or urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._jar))
+        if opener is None:
+            self._director = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._jar))
+            self._open = self._director.open
+        else:
+            self._director, self._open = None, opener
         self._sleep, self._clock, self.retries, self.timeout = sleep, clock, retries, timeout
         self._last = None
         self._primed = False

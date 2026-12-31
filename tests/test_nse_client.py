@@ -110,9 +110,10 @@ def test_a_403_primes_the_site_session_and_the_second_ask_succeeds():
     assert c._primed is True and len(c._open.calls) == 3
 
 
-def test_the_default_opener_keeps_cookies_for_the_session():
+def test_the_default_opener_is_callable_and_keeps_cookies_for_the_session():
     c = NseClient(min_interval=0)
-    assert any(isinstance(h, urllib.request.HTTPCookieProcessor) for h in c._open.handlers)
+    assert callable(c._open)
+    assert any(isinstance(h, urllib.request.HTTPCookieProcessor) for h in c._director.handlers)
 
 
 def test_a_persistent_block_and_bad_pages_fail_loudly():
