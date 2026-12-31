@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import json
 import urllib.error
+import urllib.request
 
 import fakeredis
 import pytest
@@ -101,14 +102,28 @@ def test_server_errors_are_retried_once():
         c2.fii_dii()
 
 
-def test_block_and_bad_pages_fail_loudly_without_retry():
-    c, _ = client([http(403), b"[]"])
+def test_a_403_primes_the_site_session_and_the_second_ask_succeeds():
+    c, _ = client([http(403), FakeResp(b"<html></html>"), b"[]"])
+    assert c.fii_dii() == []
+    assert c._open.calls == [nse.BASE + "fiidiiTradeReact", nse.HOME, nse.BASE + "fiidiiTradeReact"]
+    assert c._open.reqs[1].get_header("Accept") == nse.HTML_HEADERS["Accept"]
+    assert c._primed is True and len(c._open.calls) == 3
+
+
+def test_the_default_opener_keeps_cookies_for_the_session():
+    c = NseClient(min_interval=0)
+    assert any(isinstance(h, urllib.request.HTTPCookieProcessor) for h in c._open.handlers)
+
+
+def test_a_persistent_block_and_bad_pages_fail_loudly():
+    c, _ = client([http(403), http(403), http(403)])
     with pytest.raises(NseError, match="HTTP 403"):
         c.fii_dii()
-    assert len(c._open.calls) == 1
+    assert c._open.calls == [nse.BASE + "fiidiiTradeReact", nse.HOME, nse.BASE + "fiidiiTradeReact"]
     c2, _ = client([b"<html>Access Denied</html>"])
     with pytest.raises(NseError, match="non-JSON"):
         c2.fii_dii()
+    assert len(c2._open.calls) == 1
     c3, _ = client([urllib.error.URLError("dns"), urllib.error.URLError("dns")])
     with pytest.raises(NseError, match="network error"):
         c3.fii_dii()
@@ -177,7 +192,7 @@ def test_corporate_actions_all_reports_a_bad_extra_index_but_not_a_bad_first_one
     c, _ = client([good, http(400), b'{"not": "a list"}'])
     acts, report = c.corporate_actions_all()
     assert len(acts) == 1 and "HTTP 400" in report["sme"]["error"] and "unexpected" in report["mf"]["error"]
-    c2, _ = client([http(403)])
+    c2, _ = client([http(403), http(403), http(403)])
     with pytest.raises(NseError, match="HTTP 403"):
         c2.corporate_actions_all()
 

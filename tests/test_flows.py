@@ -89,6 +89,23 @@ def test_an_empty_bulk_or_block_list_is_stored_as_empty_but_an_empty_short_list_
     assert any("short: none declared" in n for n in notes)
 
 
+def test_a_block_kind_nse_omits_on_a_no_block_day_is_stored_as_empty():
+    deals = copy.deepcopy(DEALS)
+    del deals["BLOCK_DEALS"]
+    deals["BLOCK_DEALS_DATA"] = []
+    for missing in (True, False):                                   # count absent or blank, with no block rows
+        if not missing:
+            deals["BLOCK_DEALS"] = ""
+        updates, problems, notes = build_updates(None, deals)
+        assert problems == [] and updates["2026-11-20"]["block"] == []
+        assert updates["2026-11-20"]["declared"]["block"] == 0
+        assert any("block 2026-11-20: 0 rows" in n and "treated as none" in n for n in notes)
+    deals = copy.deepcopy(DEALS)
+    del deals["BLOCK_DEALS"]                                      # rows listed but no count: still refused
+    updates, problems, _ = build_updates(None, deals)
+    assert "block" not in updates["2026-11-20"] and any("block: no declared count" in p for p in problems)
+
+
 # ================================================================ storing (memory and fake Redis)
 def test_ingest_stores_then_a_second_run_changes_nothing(store):
     lines, errors = ingest_flows(FakeNse(), store, now=NOW)

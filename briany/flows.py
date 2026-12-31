@@ -36,9 +36,10 @@ RETRY_WAITS = (30, 90)               # seconds to wait before trying again after
 REQUIRED = ("fii", "bulk", "block")  # what every trading day since storage began must have (short rows run a day behind)
 # Days that were lost for good: NSE keeps only the latest day, so a day the ingest could not store cannot be added later.
 # List them here (or, without a code change, in the KNOWN_FLOW_GAPS repository variable: comma-separated dates) so that verify
-# stays green for them and goes red only for a NEW missing day. None so far. (Market holidays need no entry: a day with no stored
-# prices is not a trading day and is never expected. 24 Nov 2026 was one, for Guru Nanak Jayanti.)
-KNOWN_GAPS = frozenset({"2026-12-15", "2026-12-21"})
+# stays green for them and goes red only for a NEW missing day. (Market holidays need no entry: a day with no stored prices is
+# not a trading day and is never expected. 24 Nov 2026 was one, for Guru Nanak Jayanti. Block-only gaps here are days where NSE
+# published no block deals; newer days like that are stored explicitly as block: [], so they are complete without an entry.)
+KNOWN_GAPS = frozenset({"2026-12-03", "2026-12-07", "2026-12-15", "2026-12-21", "2026-12-28", "2026-12-29"})
 
 
 def build_updates(fii_raw, deals_raw):
@@ -72,11 +73,17 @@ def build_updates(fii_raw, deals_raw):
         else:
             for kind, key in KINDS:
                 declared_raw = str(deals_raw.get(key, "")).strip()
-                if not declared_raw.isdigit():
+                listed = [d for d in deals if d.kind == kind]
+                inferred_zero = False
+                if declared_raw.isdigit():
+                    declared = int(declared_raw)
+                elif kind == "block" and not listed:
+                    # NSE leaves BLOCK_DEALS out (or blank) on a trading day with no block deals. Store an explicit
+                    # empty list so the day is complete and verify can tell "none occurred" from "not stored".
+                    declared, inferred_zero = 0, True
+                else:
                     problems.append(f"large deals {kind}: no declared count ({key}={declared_raw!r}); not stored")
                     continue
-                declared = int(declared_raw)
-                listed = [d for d in deals if d.kind == kind]
                 if len(listed) != declared:
                     problems.append(f"large deals {kind}: NSE declares {declared} but {len(listed)} usable rows are listed; not stored")
                     continue
@@ -96,7 +103,8 @@ def build_updates(fii_raw, deals_raw):
                     rows = [[d.symbol, d.client, d.side, d.quantity, d.price, d.remarks] for d in listed]
                 updates.setdefault(day, {})[kind] = rows
                 updates[day].setdefault("declared", {})[kind] = declared
-                notes.append(f"large deals {kind} {day}: {len(rows)} rows (declared {declared})")
+                notes.append(f"large deals {kind} {day}: {len(rows)} rows (declared {declared})"
+                             + ("; NSE gave no count, treated as none" if inferred_zero else ""))
     return updates, problems, notes
 
 

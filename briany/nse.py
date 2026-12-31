@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """NSE client: throttled, cached, loud on blocks. Stdlib only.
 
-Only HTTP 5xx and network errors are retried. A 403 or an HTML page instead of JSON
-raises NseError at once, so a block can never be mistaken for 'no data'.
+Only HTTP 5xx and network errors are retried. A 403 first primes the session with the cookies NSE's
+own home page sets, then asks once more (the probe of 5 Dec 2026 showed cookie-less requests get
+403 while cookie-carrying ones get 200). A persistent 403 or an HTML page instead of JSON raises
+NseError, so a block can never be mistaken for 'no data'.
 """
 from __future__ import annotations
 
+import http.cookiejar
 import json
 import time
 from datetime import date, timedelta
@@ -16,12 +19,18 @@ import urllib.request
 from briany import nse_parsers as P
 
 BASE = "https://www.nseindia.com/api/"
+HOME = "https://www.nseindia.com/"
 HEADERS = {
     "User-Agent": ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
                    "Chrome/124.0 Safari/537.36"),
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "en-US,en;q=0.9",
-    "Referer": "https://www.nseindia.com/",
+    "Referer": HOME,
+}
+HTML_HEADERS = {
+    "User-Agent": HEADERS["User-Agent"],
+    "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+    "Accept-Language": HEADERS["Accept-Language"],
 }
 ALL_ACTION_INDEXES = ("equities", "sme", "mf")
 MAX_CACHE_BYTES = 100_000     # never park big responses in Redis (30 MB plan)
@@ -64,9 +73,11 @@ class NseClient:
     def __init__(self, cache=None, min_interval=1.0, opener=None, sleep=time.sleep,
                  clock=time.monotonic, retries=1, timeout=30):
         self.cache, self.min_interval = cache, min_interval
-        self._open = opener or urllib.request.urlopen
+        self._jar = http.cookiejar.CookieJar()
+        self._open = opener or urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._jar))
         self._sleep, self._clock, self.retries, self.timeout = sleep, clock, retries, timeout
         self._last = None
+        self._primed = False
 
     def _throttle(self):
         if self._last is not None:
@@ -74,6 +85,23 @@ class NseClient:
             if wait > 0:
                 self._sleep(wait)
         self._last = self._clock()
+
+    def _get(self, url):
+        self._throttle()
+        with self._open(urllib.request.Request(url, headers=HEADERS), timeout=self.timeout) as r:
+            return r.read()
+
+    def _prime_session(self):
+        """Open NSE's home page and keep the cookies it sets. The probe of 5 Dec 2026 showed API requests with no
+        cookies answered HTTP 403 while the same requests carrying these cookies answered 200, even when the home page
+        itself answered 403. A failure here is ignored: the retried API request will report its own error."""
+        self._primed = True
+        try:
+            self._throttle()
+            with self._open(urllib.request.Request(HOME, headers=HTML_HEADERS), timeout=self.timeout) as r:
+                r.read()
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError):
+            pass
 
     def get_json(self, path, params=None, ttl=0):
         items = list((params or {}).items())
@@ -83,20 +111,24 @@ class NseClient:
             hit = self.cache.get(key)
             if hit is not None:
                 return hit
-        body = None
-        for attempt in range(self.retries + 1):
-            self._throttle()
+        body, failures, primed = None, 0, False
+        while True:
             try:
-                with self._open(urllib.request.Request(url, headers=HEADERS), timeout=self.timeout) as r:
-                    body = r.read()
+                body = self._get(url)
                 break
             except urllib.error.HTTPError as e:
-                if e.code >= 500 and attempt < self.retries:
+                if e.code == 403 and not primed:
+                    primed = True
+                    self._prime_session()
+                    continue
+                if e.code >= 500 and failures < self.retries:
+                    failures += 1
                     self._sleep(2)
                     continue
                 raise NseError(f"HTTP {e.code} from NSE ({path})") from None
             except (urllib.error.URLError, TimeoutError, OSError) as e:
-                if attempt < self.retries:
+                if failures < self.retries:
+                    failures += 1
                     self._sleep(2)
                     continue
                 raise NseError(f"network error ({type(e).__name__}) from NSE ({path})") from None
